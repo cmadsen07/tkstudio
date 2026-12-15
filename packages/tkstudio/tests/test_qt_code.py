@@ -263,3 +263,22 @@ def test_code_pane_keeps_crlf(window):
     pane.save()
     data = logic.read_bytes().decode()
     assert data.endswith("# more") and "\n" not in data.replace("\r\n", "")
+
+
+def test_ctrl_s_in_the_code_editor_saves_the_file(window, qapp, tmp_path):
+    """Regression: the editor's Ctrl+S and the window's Save action used to be ambiguous, so neither ran."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    assert window.save()
+    window.open_logic()
+    pane = window.tabs.currentWidget()
+    pane.editor.setFocus()
+    pane.editor.moveCursor(pane.editor.textCursor().MoveOperation.End)
+    pane.editor.insertPlainText("# edited\n")
+    assert pane.modified
+    saved = []
+    pane.saved.connect(lambda: saved.append(True))
+    QTest.keyClick(pane.editor, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert saved and not pane.modified
+    assert pane.path.read_text(encoding="utf-8").endswith("# edited\n")

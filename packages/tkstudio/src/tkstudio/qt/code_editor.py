@@ -13,7 +13,7 @@ from pathlib import Path
 from pygments import lex
 from pygments.lexers import PythonLexer
 from pygments.token import Comment, Keyword, Name, Number, Operator, String, Token
-from PySide6.QtCore import QFileSystemWatcher, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QFileSystemWatcher, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -22,7 +22,6 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QResizeEvent,
-    QShortcut,
     QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
@@ -144,6 +143,11 @@ class _LineNumbers(QWidget):
 class CodeEditor(QPlainTextEdit):
     """A plain-text Python editor with line numbers and 4-space indentation."""
 
+    #: Ctrl+S while the editor has focus. The editor claims the key before the
+    #: window's Save action sees it; two active Ctrl+S shortcuts would be ambiguous
+    #: and Qt would then run neither.
+    save_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
@@ -199,7 +203,16 @@ class CodeEditor(QPlainTextEdit):
             number += 1
         painter.end()
 
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride and event.matches(QKeySequence.StandardKey.Save):
+            event.accept()
+            return True
+        return super().event(event)
+
     def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Save):
+            self.save_requested.emit()
+            return
         if event.key() == Qt.Key.Key_Tab and not event.modifiers():
             self.insertPlainText("    ")
             return
@@ -287,9 +300,7 @@ class CodePane(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.editor, 1)
 
-        save = QShortcut(QKeySequence.StandardKey.Save, self.editor)
-        save.setContext(Qt.ShortcutContext.WidgetShortcut)
-        save.activated.connect(self.save)
+        self.editor.save_requested.connect(self.save)
 
         self.watcher = QFileSystemWatcher(self)
         self.watcher.fileChanged.connect(self._on_file_changed)
