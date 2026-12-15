@@ -613,10 +613,7 @@ class MainWindow(QMainWindow):
         pane = self.code_panes.get(Path(path))
         if pane is not None:
             return pane.text()
-        try:
-            return Path(path).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
+        return FileIO().read(Path(path))
 
     def _write_code(self, path: Path, text: str) -> None:
         pane = self.code_panes.get(Path(path))
@@ -651,6 +648,7 @@ class MainWindow(QMainWindow):
             return pane
         if line:
             pane.editor.goto_line(line)
+            pane.sync_handler_list()
         return pane
 
     def open_project_file(self, rel: str, line: int | None = None) -> CodePane | None:

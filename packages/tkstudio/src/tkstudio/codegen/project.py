@@ -54,8 +54,10 @@ BACKUP_DIR = ".tkstudio/backups"
 
 
 def _read_disk(path: Path) -> str | None:
+    """File text with its line endings untouched, so CRLF files stay CRLF."""
     try:
-        return path.read_text(encoding="utf-8")
+        with open(path, encoding="utf-8", newline="") as fh:
+            return fh.read()
     except FileNotFoundError:
         return None
 

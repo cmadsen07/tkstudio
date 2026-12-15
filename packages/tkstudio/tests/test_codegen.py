@@ -422,3 +422,17 @@ def test_plan_rename(rich):
     assert "+    def on_ent_user_return(self, event):" in plan.diff
     assert "+        self.ent_user.delete(0)" in plan.diff
     assert plan.new_text is not None and "self.ent_name" not in plan.new_text
+
+
+def test_crlf_logic_files_keep_their_line_endings(rich):
+    generate_project(rich, REG)
+    lpath = rich.root / logic_path("richdemo", "main")
+    crlf = lpath.read_text(encoding="utf-8").replace("\n", "\r\n")
+    lpath.write_bytes(crlf.encode("utf-8"))
+    rich.forms["main"].find_by_name("tree").events["<<TreeviewSelect>>"] = EventBinding("on_tree_select")
+    report = generate_project(rich, REG)
+    assert report.stubs_added == {"src/richdemo/logic/main.py": ["on_tree_select"]}
+    data = lpath.read_bytes().decode("utf-8")
+    assert data.startswith(crlf)
+    assert "\r\n    def on_tree_select(self, event):\r\n" in data
+    assert "\n" not in data.replace("\r\n", "")

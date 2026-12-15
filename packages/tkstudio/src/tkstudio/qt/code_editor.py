@@ -292,6 +292,7 @@ class CodePane(QWidget):
         self.watcher = QFileSystemWatcher(self)
         self.watcher.fileChanged.connect(self._on_file_changed)
         self._disk_text = ""
+        self._newline = "\n"
         self.load()
         self.editor.document().modificationChanged.connect(lambda _m: self.changed.emit())
         self.editor.textChanged.connect(self.changed.emit)
@@ -314,9 +315,16 @@ class CodePane(QWidget):
         if self.path.exists() and str(self.path) not in self.watcher.files():
             self.watcher.addPath(str(self.path))
 
+    def _read(self) -> str:
+        """The file's text with ``\n`` line endings; remembers whether it used CRLF."""
+        with open(self.path, encoding="utf-8", newline="") as fh:
+            raw = fh.read()
+        self._newline = "\r\n" if "\r\n" in raw else "\n"
+        return raw.replace("\r\n", "\n")
+
     def load(self) -> None:
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = self._read()
         except FileNotFoundError:
             text = ""
         self._disk_text = text
@@ -334,7 +342,7 @@ class CodePane(QWidget):
 
     def save(self) -> bool:
         try:
-            atomic_write_text(self.path, self.text())
+            atomic_write_text(self.path, self.text().replace("\n", self._newline))
         except OSError as exc:
             self.status.emit(f"Cannot save {self.path.name}: {exc}")
             return False
@@ -368,7 +376,7 @@ class CodePane(QWidget):
         # Atomic replaces drop the path from the watcher; watch it again.
         QTimer.singleShot(50, self._watch)
         try:
-            disk = self.path.read_text(encoding="utf-8")
+            disk = self._read()
         except (FileNotFoundError, PermissionError):
             return
         if disk == self.text() or disk == self._disk_text:
@@ -418,4 +426,16 @@ class CodePane(QWidget):
         if line is None:
             return False
         self.editor.goto_line(line, 4)
+        self.sync_handler_list()
         return True
+
+    def sync_handler_list(self) -> None:
+        """Select the method that contains the cursor in the Go to list."""
+        line = self.editor.current_line()
+        best = -1
+        for i in range(self.handlers.count()):
+            if int(self.handlers.itemData(i) or 0) <= line:
+                best = i
+        self.handlers.blockSignals(True)
+        self.handlers.setCurrentIndex(best)
+        self.handlers.blockSignals(False)

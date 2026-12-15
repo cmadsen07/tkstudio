@@ -134,7 +134,7 @@ def make_rich_project(root, package: str = "richdemo"):
             type="ttk.Notebook",
             name="nb",
             grid=GridCell(1, 0, columnspan=2, sticky="nsew"),
-            grid_def=GridDef(),
+            grid_def=GridDef(rows=[TrackDef()], cols=[TrackDef(), TrackDef()]),
             children=pages,
         ),
         WidgetNode(
