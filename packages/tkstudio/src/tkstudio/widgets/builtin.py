@@ -89,6 +89,7 @@ LEAVE = EventDef("<Leave>")
 RETURN_DEF = EventDef("<Return>", default=True)
 RETURN = EventDef("<Return>")
 FOCUS_OUT = EventDef("<FocusOut>")
+SCALE_CMD = EventDef("command", "command", default=True, params=("value",), doc="Called with the new value as text")
 CHANGED = EventDef("changed", "changed", doc="The bound variable was written")
 CHANGED_DEF = EventDef("changed", "changed", default=True, doc="The bound variable was written")
 CONFIGURE = EventDef("<Configure>")
@@ -338,7 +339,7 @@ def _build() -> list[WidgetDescriptor]:
             _cursor(),
             _takefocus(),
         ),
-        events=(EventDef("command", "command", default=True), CHANGED),
+        events=(SCALE_CMD, CHANGED),
         initial={"to": 100.0},
         size_hint=(100, 21),
     )
@@ -636,7 +637,7 @@ def _build() -> list[WidgetDescriptor]:
             P("state", "enum", "normal", B, choices=("normal", "active", "disabled")),
             *_common_tk(),
         ),
-        events=(EventDef("command", "command", default=True), CHANGED),
+        events=(SCALE_CMD, CHANGED),
         initial={"orient": "horizontal"},
         size_hint=(100, 42),
         mock="tkscale",

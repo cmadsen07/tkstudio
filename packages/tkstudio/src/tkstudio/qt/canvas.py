@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..codegen.naming import default_handler_name
 from ..design import ops
 from ..design.layout import DropTarget, GridGeometry, Layout, LayoutEngine, Rect
 from ..model.commands import CommandError, InsertTrack, RemoveTrack, SetEventHandler, SetFormMeta
@@ -593,8 +594,8 @@ class FormView(QGraphicsView):
     def bind_default_event(self, uid: str) -> str | None:
         """Bind the widget's default event to ``on_<name>_<event>`` unless already bound.
 
-        Returns the handler name. M2 adds the stub to the logic file and opens
-        the editor at it; in M1 the binding is recorded and the Events tab is shown.
+        Shows the Events tab and asks the window to open the handler, which
+        adds its stub to the logic file if needed. Returns the handler name.
         """
         node = self.form.find(uid)
         desc = self.session.registry.get(node.type)
@@ -609,10 +610,11 @@ class FormView(QGraphicsView):
         binding = node.events.get(event_name)
         handler = binding.handler if binding and binding.handler else None
         if handler is None:
-            handler = f"on_{node.name}_{_event_slug(event_name)}"
+            handler = default_handler_name(node.name, event_name)
             self.session.push(SetEventHandler(self.form, uid, event_name, handler))
         self.session.select(uid)
         self.session.events_requested.emit(uid)
+        self.session.handler_requested.emit(handler, "")
         return handler
 
     # ------------------------------------------------------------ keys, wheel, menu
@@ -795,11 +797,3 @@ class FormView(QGraphicsView):
                 lambda: self.session.push(RemoveTrack(self.form, container_uid, axis, index)),
             )
         return menu
-
-
-def _event_slug(event: str) -> str:
-    """``<<ComboboxSelected>>`` -> ``comboboxselected``; ``<Double-Button-1>`` -> ``double_button_1``."""
-    out = "".join(ch.lower() if ch.isalnum() else "_" for ch in event.strip("<>"))
-    while "__" in out:
-        out = out.replace("__", "_")
-    return out.strip("_") or "event"

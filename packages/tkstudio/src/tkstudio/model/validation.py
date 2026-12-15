@@ -38,9 +38,13 @@ class Problem:
     form: str | None = None
     uid: str | None = None
     path: str | None = None
+    #: Project-relative POSIX path and 1-based line, for problems in source files.
+    file: str | None = None
+    line: int | None = None
 
     def __str__(self) -> str:
-        where = " ".join(x for x in (self.form and f"[{self.form}]", self.path) if x)
+        loc = self.file and (f"{self.file}:{self.line}" if self.line else self.file)
+        where = " ".join(x for x in (self.form and f"[{self.form}]", self.path, loc) if x)
         return f"{self.severity}: {self.code}: {self.message}" + (f" ({where})" if where else "")
 
 

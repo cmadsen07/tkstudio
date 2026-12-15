@@ -13,8 +13,17 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
+from ..codegen import (
+    FileIO,
+    GenerationReport,
+    RenamePlan,
+    analyze_project,
+    ensure_handler,
+    generate_project,
+    plan_rename,
+)
 from ..design import ops
-from ..model.commands import CommandError, UndoStack
+from ..model.commands import CommandError, RenameWidget, SetEventHandler, UndoStack
 from ..model.errors import ModelError
 from ..model.form import Form, WidgetNode
 from ..model.io import ProjectFolder
@@ -33,6 +42,9 @@ class FormSession(QObject):
     error = Signal(str)
     #: Ask the UI to show the Events tab for a widget (double-click).
     events_requested = Signal(str)
+    #: Ask the UI to open a handler: (handler name, target). The target is
+    #: ``""`` for the project's default editor, ``"builtin"`` or ``"vscode"``.
+    handler_requested = Signal(str, str)
 
     def __init__(self, project: ProjectSession, form_id: str, form: Form) -> None:
         super().__init__(project)
@@ -130,6 +142,40 @@ class FormSession(QObject):
     def delete_selection(self) -> None:
         self.run(ops.delete_widgets, self.stack, self.form, list(self.selection))
 
+    def rename_widget(self, uid: str, new_name: str) -> bool:
+        """Rename a widget, offering to rename its handlers and ``self.<name>`` uses in the logic file.
+
+        ``ProjectSession.confirm_rename`` decides (it shows the diff in the
+        designer). The logic-file edit is not part of the undo history.
+        """
+        node = self.form.find(uid)
+        if new_name == node.name:
+            return True
+        if new_name in self.form.names_in_use() or not new_name.isidentifier():
+            return self.push(RenameWidget(self.form, uid, new_name))
+        plan = plan_rename(self.project.folder, self.form_id, node, new_name, self.project.io)
+        choice = "widget"
+        if plan.handlers or plan.touches_code or plan.error:
+            choice = self.project.confirm_rename(plan)
+            if choice == "cancel":
+                return False
+        if choice == "all" and plan.handlers:
+            self.stack.begin_macro(f"Rename {node.name} to {new_name}")
+            ok = self.push(RenameWidget(self.form, uid, new_name))
+            for event, _old, new in plan.handlers if ok else []:
+                ok = self.push(SetEventHandler(self.form, uid, event, new))
+                if not ok:
+                    break
+            if not ok:
+                self.stack.abort_macro()
+                return False
+            self.stack.end_macro()
+        elif not self.push(RenameWidget(self.form, uid, new_name)):
+            return False
+        if choice == "all" and plan.path is not None and plan.new_text is not None and plan.touches_code:
+            self.project.io.write(plan.path, plan.new_text)
+        return True
+
 
 class ProjectSession(QObject):
     dirty_changed = Signal(bool)
@@ -142,6 +188,12 @@ class ProjectSession(QObject):
         self.forms: dict[str, FormSession] = {fid: FormSession(self, fid, form) for fid, form in folder.forms.items()}
         self._settings_dirty = bool(folder.migrated)
         self.prune_on_save = True
+        #: How user-owned code files are read and written; the window routes
+        #: them through open editor tabs.
+        self.io = FileIO()
+        #: Decides a rename that touches code: returns "all", "widget" or "cancel".
+        self.confirm_rename: Callable[[RenamePlan], str] = lambda _plan: "all"
+        self.last_report: GenerationReport | None = None
 
     @classmethod
     def open(cls, path: Path, registry: WidgetRegistry | None = None) -> ProjectSession:
@@ -167,9 +219,15 @@ class ProjectSession(QObject):
         return self._settings_dirty or any(not fs.stack.is_clean() for fs in self.forms.values())
 
     def problems(self) -> list[Problem]:
-        return self.folder.validate()
+        out = self.folder.validate()
+        try:
+            out += analyze_project(self.folder, self.registry, self.io)
+        except OSError as exc:
+            out.append(Problem("warning", "code-read", f"cannot read code files: {exc}"))
+        return out
 
-    def save(self) -> None:
+    def save(self) -> GenerationReport:
+        """Save the project and regenerate its code (UI modules, missing stubs)."""
         if self.prune_on_save:
             for fs in self.forms.values():
                 fs.run(ops.prune_tracks, fs.stack, fs.form, self.registry)
@@ -177,5 +235,11 @@ class ProjectSession(QObject):
         for fs in self.forms.values():
             fs.stack.set_clean()
         self._settings_dirty = False
+        self.last_report = generate_project(self.folder, self.registry, self.io)
         self.dirty_changed.emit(False)
         self.saved.emit()
+        return self.last_report
+
+    def open_handler(self, form_id: str, handler: str) -> tuple[Path, int, str | None]:
+        """Add ``handler``'s stub now if it is missing; returns (logic file, line, error)."""
+        return ensure_handler(self.folder, self.registry, form_id, handler, self.io)

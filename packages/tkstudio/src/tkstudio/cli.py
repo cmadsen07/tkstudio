@@ -5,6 +5,7 @@
     tkstudio new <folder> --name "My App" [--package myapp] [--theme clam]
     tkstudio validate <project folder or .tkproj> [--json]
     tkstudio info <project folder or .tkproj>
+    tkstudio generate <project folder or .tkproj>   regenerate code and add missing handler stubs
 
 Exit codes: 0 ok, 1 validation errors, 2 usage or load error.
 """
@@ -59,6 +60,22 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_generate(args: argparse.Namespace) -> int:
+    from .codegen import generate_project
+    from .widgets.builtin import builtin_registry
+
+    folder = ProjectFolder.open(Path(args.project))
+    report = generate_project(folder, builtin_registry())
+    for rel in report.written:
+        print(f"  wrote {rel}")
+    for rel, names in report.stubs_added.items():
+        print(f"  {rel}: added {', '.join(names)}")
+    for pr in report.problems:
+        print(pr)
+    print(f"{folder.project.name}: {report.summary()}")
+    return 1 if has_errors(report.problems) else 0
+
+
 def _cmd_design(args: argparse.Namespace) -> int:
     try:
         import PySide6  # noqa: F401
@@ -94,6 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
     info = sub.add_parser("info", help="summarize a project")
     info.add_argument("project")
     info.set_defaults(func=_cmd_info)
+
+    gen = sub.add_parser("generate", help="regenerate the UI code and add missing handler stubs")
+    gen.add_argument("project")
+    gen.set_defaults(func=_cmd_generate)
     return parser
 
 

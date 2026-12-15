@@ -88,6 +88,9 @@ class EventDef:
     kind: str = "bind"
     default: bool = False
     doc: str = ""
+    #: Handler parameters after ``self``. ``None`` derives them from ``kind``
+    #: (``event`` for bind sequences, none for commands and traces).
+    params: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in EVENT_KINDS:
