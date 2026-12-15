@@ -15,6 +15,7 @@ from typing import Any
 
 from .form import FORM_KINDS, TK_VARIABLE_TYPES, VARIABLE_TYPES, Form, GridCell, Variable, WidgetNode
 from .ids import is_uid
+from .menu import MENU_KINDS, MenuItem
 from .project import EDITOR_MODES, EXPORT_MODES, EXPORT_TARGETS, Project
 
 __all__ = ["Problem", "has_errors", "is_identifier", "validate_form", "validate_project"]
@@ -169,6 +170,57 @@ def _validate_children(node: WidgetNode, form: str, path: str) -> list[Problem]:
     return out
 
 
+def _validate_menubar(form: Form, uids: set[str]) -> list[Problem]:
+    fid = form.meta.id
+    out: list[Problem] = []
+    for i, top in enumerate(form.menubar):
+        if top.kind != "cascade":
+            out.append(
+                Problem(
+                    ERROR,
+                    "menu-top",
+                    "top-level menubar entries must be menus (cascades)",
+                    fid,
+                    top.uid,
+                    f"menubar[{i}]",
+                )
+            )
+    stack: list[tuple[MenuItem, str]] = [(m, f"menubar[{i}]") for i, m in enumerate(form.menubar)]
+    while stack:
+        item, path = stack.pop()
+        if not is_uid(item.uid):
+            out.append(Problem(ERROR, "uid-invalid", f"{item.uid!r} is not a valid uid", fid, item.uid, path))
+        elif item.uid in uids:
+            out.append(Problem(ERROR, "uid-duplicate", f"uid {item.uid} is used twice", fid, item.uid, path))
+        uids.add(item.uid)
+        if item.kind not in MENU_KINDS:
+            out.append(Problem(ERROR, "menu-kind", f"unknown menu entry kind {item.kind!r}", fid, item.uid, path))
+            continue
+        if item.kind != "separator" and not item.label.strip():
+            out.append(Problem(WARNING, "menu-label", "menu entry has no label", fid, item.uid, path))
+        if item.handler is not None and not is_identifier(item.handler):
+            out.append(
+                Problem(
+                    ERROR, "handler-name", f"handler {item.handler!r} is not a valid identifier", fid, item.uid, path
+                )
+            )
+        if (
+            item.kind in ("checkbutton", "radiobutton")
+            and item.variable is not None
+            and not is_identifier(item.variable)
+        ):
+            out.append(
+                Problem(
+                    ERROR, "menu-variable", f"variable {item.variable!r} is not a valid identifier", fid, item.uid, path
+                )
+            )
+        if item.children and item.kind != "cascade":
+            out.append(Problem(ERROR, "menu-children", "only menus can contain entries", fid, item.uid, path))
+        for j, child in enumerate(item.children):
+            stack.append((child, f"{path}.children[{j}]"))
+    return out
+
+
 def validate_form(form: Form) -> list[Problem]:
     fid = form.meta.id
     out: list[Problem] = []
@@ -237,6 +289,8 @@ def validate_form(form: Form) -> list[Problem]:
         out.extend(_validate_children(node, fid, path))
         for i, child in reversed(list(enumerate(node.children))):
             stack.append((child, f"{path}.children[{i}]"))
+
+    out.extend(_validate_menubar(form, uids))
 
     var_attrs = {f"var_{v.name}" for v in form.variables}
     for handler in form.handlers():

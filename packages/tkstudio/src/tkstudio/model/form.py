@@ -15,6 +15,7 @@ from typing import Any
 from . import _parse as p
 from .errors import NotFoundError, SchemaError
 from .ids import new_uid
+from .menu import MenuItem
 
 __all__ = [
     "FORM_KINDS",
@@ -349,7 +350,7 @@ class FormMeta:
         )
 
 
-_FORM_KEYS = {"schema", "form", "variables", "root"}
+_FORM_KEYS = {"schema", "form", "variables", "root", "menubar"}
 
 
 @dataclass
@@ -357,6 +358,8 @@ class Form:
     meta: FormMeta
     root: WidgetNode
     variables: list[Variable] = field(default_factory=list)
+    #: Top-level menus (cascades). Empty means the form has no menubar.
+    menubar: list[MenuItem] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ---- construction
@@ -411,13 +414,24 @@ class Form:
         raise NotFoundError(f"no variable {name!r} in form {self.meta.id!r}")
 
     def handlers(self) -> dict[str, list[tuple[str, str]]]:
-        """Handler name -> list of (widget uid, event) bound to it."""
+        """Handler name -> list of (widget or menu item uid, event) bound to it.
+
+        Menu entries report the event ``"command"``.
+        """
         out: dict[str, list[tuple[str, str]]] = {}
         for node in self.widgets():
             for event, binding in node.events.items():
                 if binding.handler:
                     out.setdefault(binding.handler, []).append((node.uid, event))
+        for item in self.menu_items():
+            if item.handler:
+                out.setdefault(item.handler, []).append((item.uid, "command"))
         return out
+
+    def menu_items(self) -> Iterator[MenuItem]:
+        for top in self.menubar:
+            for item, _ in top.walk():
+                yield item
 
     def names_in_use(self) -> set[str]:
         return {node.name for node in self.widgets()}
@@ -441,6 +455,8 @@ class Form:
             "variables": [v.to_dict() for v in self.variables],
             "root": self.root.to_dict(),
         }
+        if self.menubar:
+            out["menubar"] = [m.to_dict() for m in self.menubar]
         out.update(copy.deepcopy(self.extra))
         return out
 
@@ -456,9 +472,13 @@ class Form:
             raise SchemaError(f"expected schema {FORM_SCHEMA}, got {schema}", p.join(path, "schema"))
         variables = p.get_list(d, "variables", path, [])
         v_path = p.join(path, "variables")
+        m_path = p.join(path, "menubar")
         return cls(
             meta=FormMeta.from_dict(p.get_mapping(d, "form", path), p.join(path, "form")),
             root=WidgetNode.from_dict(p.get_mapping(d, "root", path), p.join(path, "root")),
             variables=[Variable.from_dict(v, p.join(v_path, i)) for i, v in enumerate(variables)],
+            menubar=[
+                MenuItem.from_dict(m, p.join(m_path, i)) for i, m in enumerate(p.get_list(d, "menubar", path, []))
+            ],
             extra=copy.deepcopy(p.extras(d, _FORM_KEYS)),
         )

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .form import EventBinding, Form, GridCell, TrackDef, Variable, WidgetNode
+from .menu import MenuItem
 from .validation import is_identifier
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "SetEventHandler",
     "SetFormMeta",
     "SetGrid",
+    "SetMenubar",
     "SetProperty",
     "SetTrack",
     "UndoStack",
@@ -676,3 +678,22 @@ class SetFormMeta(Command):
             return False
         self.value = other.value
         return True
+
+
+class SetMenubar(Command):
+    """Replace the form's whole menubar (the menubar editor commits as one step)."""
+
+    def __init__(self, form: Form, menubar: list[MenuItem]) -> None:
+        self.form = form
+        self.new = copy.deepcopy(menubar)
+        self.old: list[MenuItem] | None = None
+        self.text = "Edit menubar"
+
+    def redo(self) -> None:
+        if self.old is None:
+            self.old = copy.deepcopy(self.form.menubar)
+        self.form.menubar = copy.deepcopy(self.new)
+
+    def undo(self) -> None:
+        assert self.old is not None
+        self.form.menubar = copy.deepcopy(self.old)
