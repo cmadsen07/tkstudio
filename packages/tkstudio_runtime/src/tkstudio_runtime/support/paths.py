@@ -18,9 +18,28 @@ def _base_dir() -> Path:
     root = os.environ.get(ENV_PROJECT_ROOT)
     if root:
         return Path(root)
+    project = _project_root_above(Path(__file__).resolve().parent)
+    if project is not None:
+        return project
     main = sys.modules.get("__main__")
     main_file = getattr(main, "__file__", None)
     return Path(main_file).resolve().parent if main_file else Path.cwd()
+
+
+def _project_root_above(start: Path, levels: int = 4) -> Path | None:
+    """The nearest folder at or above ``start`` holding a ``.tkproj`` file.
+
+    TkStudio copies this module into ``src/<package>/ui/_tks_support.py``, so
+    a generated app run with ``python -m <package>`` finds its project root
+    three levels up. The installed runtime finds none and falls through.
+    """
+    for folder in [start, *start.parents][: levels + 1]:
+        try:
+            if any(folder.glob("*.tkproj")):
+                return folder
+        except OSError:
+            return None
+    return None
 
 
 def resource_path(relative: str) -> str:

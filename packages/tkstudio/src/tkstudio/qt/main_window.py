@@ -10,22 +10,33 @@ from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QTabBar,
     QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
 from .. import __version__
+from ..codegen import RenamePlan
+from ..codegen.naming import logic_path
+from ..codegen.project import FileIO
 from ..design import ops
 from ..design.layout import DropTarget
 from ..model.commands import SetFormMeta, SetMenubar
 from ..model.errors import ModelError
 from ..model.form import WidgetNode
+from ..model.io import atomic_write_text
 from .canvas import FormView
+from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
 from .new_project import NewProjectDialog
 from .object_tree import ObjectTree
@@ -46,14 +57,17 @@ class MainWindow(QMainWindow):
         self.settings = settings or QSettings("TkStudio", "TkStudio")
         self.project: ProjectSession | None = None
         self.views: dict[str, FormView] = {}
+        self.code_panes: dict[Path, CodePane] = {}
         self.resize(1400, 860)
 
         self.tabs = QTabWidget(self)
         self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
         self.setCentralWidget(self.tabs)
         self._placeholder = QLabel("Open or create a project (File menu) to start designing.")
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.tabs.addTab(self._placeholder, "Start")
+        self._unclosable(self.tabs.addTab(self._placeholder, "Start"))
 
         self.palette = Palette(self._registry())
         self.tree = ObjectTree()
@@ -70,6 +84,8 @@ class MainWindow(QMainWindow):
         self.props.menubar_requested.connect(self.edit_menubar)
         self.props.theme_changed.connect(self.set_theme)
         self.problems.activated_problem.connect(self._goto_problem)
+        self.problems.activated_code.connect(lambda rel, line: self.open_project_file(rel, line))
+        self.props.editor_mode_changed.connect(self.set_editor_mode)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         self._problems_timer = QTimer(self)
@@ -133,6 +149,16 @@ class MainWindow(QMainWindow):
         self.a_prune_on_save.setCheckable(True)
         self.a_prune_on_save.setChecked(self.settings.value("prune_on_save", True, type=bool))
         self.a_prune_on_save.toggled.connect(self._set_prune_on_save)
+        self.a_open_logic = self._act(
+            "Open &logic file", self.open_logic, "F12", "Open the current form's logic file in the code editor"
+        )
+        self.a_open_logic_vscode = self._act(
+            "Open logic file in &VS Code", lambda: self.open_logic("vscode"), "Shift+F12"
+        )
+        self.a_generate = self._act(
+            "&Generate code", self.generate_code, "Ctrl+Shift+G", "Save and regenerate the UI code and stubs"
+        )
+        self.a_vscode_path = self._act("Set VS Code &path…", self.choose_vscode_path)
         self.a_zoom_reset = self._act(
             "Reset zoom", lambda: self.current_view and self.current_view.reset_zoom(), "Ctrl+0"
         )
@@ -178,6 +204,12 @@ class MainWindow(QMainWindow):
         f.addAction(self.a_menubar)
         f.addSeparator()
         f.addActions([self.a_prune, self.a_prune_on_save])
+        c = mb.addMenu("&Code")
+        c.addActions([self.a_open_logic, self.a_open_logic_vscode])
+        c.addSeparator()
+        c.addAction(self.a_generate)
+        c.addSeparator()
+        c.addAction(self.a_vscode_path)
         v = mb.addMenu("&View")
         v.addAction(self.a_zoom_reset)
         v.addSeparator()
@@ -218,6 +250,8 @@ class MainWindow(QMainWindow):
             self._teardown()
         self.project = session
         session.prune_on_save = self.a_prune_on_save.isChecked()
+        session.io = FileIO(read=self._read_code, write=self._write_code)
+        session.confirm_rename = self.confirm_rename
         self.palette.registry = session.registry
         self.palette.populate(self.palette.search.text())
         self.tabs.blockSignals(True)
@@ -230,8 +264,10 @@ class MainWindow(QMainWindow):
             fs.changed.connect(self._sync_actions)
             fs.selection_changed.connect(self._sync_actions)
             fs.bridge.changed.connect(self._sync_actions)
+            fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
             self.views[fid] = view
-            self.tabs.addTab(view, f"{fs.form.meta.class_name} ({fid})")
+            index = self.tabs.addTab(view, f"{fs.form.meta.class_name} ({fid})")
+            self._unclosable(index)
         self.tabs.blockSignals(False)
         session.dirty_changed.connect(lambda _d: self._update_title())
         index = (
@@ -249,8 +285,19 @@ class MainWindow(QMainWindow):
         self.tree.set_session(None)
         self.props.set_session(None)
         self.views.clear()
+        for pane in self.code_panes.values():
+            pane.deleteLater()
+        self.code_panes.clear()
         self.tabs.clear()
         self.project = None
+
+    def _unclosable(self, index: int) -> None:
+        bar = self.tabs.tabBar()
+        for side in (QTabBar.ButtonPosition.RightSide, QTabBar.ButtonPosition.LeftSide):
+            button = bar.tabButton(index, side)
+            if button is not None:
+                button.hide()
+                bar.setTabButton(index, side, None)
 
     def open_project(self, path: Path) -> bool:
         try:
@@ -294,20 +341,30 @@ class MainWindow(QMainWindow):
         self.load_project(session)
 
     def save(self) -> bool:
+        """Save open code files, then the project, then regenerate the code."""
         if self.project is None:
             return True
+        for pane in self.code_panes.values():
+            if pane.modified and not pane.save():
+                return False
         try:
-            self.project.save()
+            report = self.project.save()
         except OSError as exc:
             QMessageBox.critical(self, "Save failed", str(exc))
             return False
-        self.show_status(f"Saved {self.project.folder.project_file.name}")
+        self.show_status(f"Saved {self.project.folder.project_file.name}: {report.summary()}")
         self._update_title()
+        self.update_problems()
         return True
+
+    def is_dirty(self) -> bool:
+        return self.project is not None and (
+            self.project.is_dirty() or any(p.modified for p in self.code_panes.values())
+        )
 
     def maybe_save(self) -> bool:
         """Ask to save unsaved changes. Returns False if the user cancelled."""
-        if self.project is None or not self.project.is_dirty():
+        if self.project is None or not self.is_dirty():
             return True
         answer = QMessageBox.question(
             self,
@@ -325,7 +382,7 @@ class MainWindow(QMainWindow):
         if not self.maybe_save():
             return
         self._teardown()
-        self.tabs.addTab(self._placeholder, "Start")
+        self._unclosable(self.tabs.addTab(self._placeholder, "Start"))
         self.problems.set_problems([])
         self._sync_actions()
         self._update_title()
@@ -360,6 +417,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ view sync
 
     def _on_tab_changed(self, _index: int) -> None:
+        if self.current is None and self.tabs.currentWidget() in self.code_panes.values():
+            return  # keep the last form's tree and properties beside a code tab
         fs = self.current
         self.tree.set_session(fs)
         self.props.set_session(fs)
@@ -379,6 +438,8 @@ class MainWindow(QMainWindow):
             act.setEnabled(sel)
         for act in (self.a_paste, self.a_menubar, self.a_prune, self.a_select_parent):
             act.setEnabled(has)
+        for act in (self.a_open_logic, self.a_open_logic_vscode, self.a_generate, self.a_vscode_path):
+            act.setEnabled(self.project is not None)
         self._update_status()
 
     def _update_title(self) -> None:
@@ -386,7 +447,7 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(f"TkStudio {__version__}")
             return
         self.setWindowTitle(f"{self.project.name}[*] — TkStudio")
-        self.setWindowModified(self.project.is_dirty())
+        self.setWindowModified(self.is_dirty())
 
     def _update_status(self) -> None:
         fs = self.current
@@ -543,8 +604,170 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About TkStudio",
-            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M1: designer window.",
+            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M2: code generation.",
         )
+
+    # ------------------------------------------------------------ code
+
+    def _read_code(self, path: Path) -> str | None:
+        pane = self.code_panes.get(Path(path))
+        if pane is not None:
+            return pane.text()
+        return FileIO().read(Path(path))
+
+    def _write_code(self, path: Path, text: str) -> None:
+        pane = self.code_panes.get(Path(path))
+        if pane is not None:
+            pane.replace_text(text)
+        else:
+            atomic_write_text(Path(path), text)
+
+    def _form_of_logic(self, path: Path) -> str | None:
+        if self.project is None:
+            return None
+        for fid in self.project.forms:
+            if self.project.folder.root / logic_path(self.project.folder.project.package, fid) == path:
+                return fid
+        return None
+
+    def open_code(self, path: Path, line: int | None = None, handler: str | None = None) -> CodePane:
+        """Show ``path`` in a code tab (opening it if needed), at ``line`` or ``handler``."""
+        path = Path(path)
+        pane = self.code_panes.get(path)
+        if pane is None:
+            fid = self._form_of_logic(path)
+            class_name = self.project.forms[fid].form.meta.class_name if self.project and fid else None
+            pane = CodePane(path, class_name)
+            pane.status.connect(self.show_status)
+            pane.changed.connect(lambda pane=pane: self._on_code_changed(pane))
+            pane.vscode_requested.connect(lambda p, line: self.open_in_vscode(Path(p), line))
+            self.code_panes[path] = pane
+            self.tabs.addTab(pane, path.name)
+        self.tabs.setCurrentWidget(pane)
+        if handler and pane.goto_handler(handler):
+            return pane
+        if line:
+            pane.editor.goto_line(line)
+            pane.sync_handler_list()
+        return pane
+
+    def open_project_file(self, rel: str, line: int | None = None) -> CodePane | None:
+        if self.project is None:
+            return None
+        return self.open_code(self.project.folder.root / rel, line)
+
+    def _on_code_changed(self, pane: CodePane) -> None:
+        index = self.tabs.indexOf(pane)
+        if index >= 0:
+            self.tabs.setTabText(index, pane.path.name + (" *" if pane.modified else ""))
+        self._update_title()
+        self._schedule_problems()
+
+    def _close_tab(self, index: int) -> None:
+        pane = self.tabs.widget(index)
+        if not isinstance(pane, CodePane):
+            return
+        if pane.modified:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved changes",
+                f"Save changes to {pane.path.name}?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            if answer == QMessageBox.StandardButton.Save and not pane.save():
+                return
+        self.close_code(pane)
+
+    def close_code(self, pane: CodePane) -> None:
+        self.code_panes.pop(pane.path, None)
+        self.tabs.removeTab(self.tabs.indexOf(pane))
+        pane.deleteLater()
+        self._update_title()
+
+    def editor_mode(self) -> str:
+        return self.project.folder.project.editor.mode if self.project else "builtin"
+
+    def open_in_vscode(self, path: Path, line: int = 1) -> bool:
+        """Open ``path:line`` in VS Code. Falls back to the built-in editor if VS Code is missing."""
+        from ..editor import open_in_vscode
+
+        if self.project is None:
+            return False
+        pane = self.code_panes.get(Path(path))
+        if pane is not None and pane.modified:
+            pane.save()
+        try:
+            ok = open_in_vscode(
+                path, line, configured=self.project.folder.project.editor.vscode_path, folder=self.project.folder.root
+            )
+        except OSError as exc:
+            self.show_status(f"Could not start VS Code: {exc}")
+            ok = False
+        if not ok:
+            self.show_status("VS Code was not found (Code > Set VS Code path…); opened the built-in editor instead")
+            self.open_code(path, line)
+            return False
+        self.show_status(f"Opened {Path(path).name}:{line} in VS Code")
+        return True
+
+    def jump_to(self, path: Path, line: int, target: str = "") -> None:
+        if (target or self.editor_mode()) == "vscode":
+            self.open_in_vscode(path, line)
+        else:
+            self.open_code(path, line)
+
+    def open_handler(self, form_id: str, handler: str, target: str = "") -> tuple[Path, int] | None:
+        """Add ``handler``'s stub if it is missing and open it (double-click, → buttons)."""
+        if self.project is None:
+            return None
+        try:
+            path, line, error = self.project.open_handler(form_id, handler)
+        except OSError as exc:
+            self.show_status(f"Cannot open the logic file: {exc}")
+            return None
+        if error:
+            self.show_status(f"Could not add {handler}: {error}")
+        self.jump_to(path, line, target)
+        self._schedule_problems()
+        return path, line
+
+    def open_logic(self, target: str = "") -> None:
+        fs = self.current or (self.project.entry if self.project else None)
+        if fs is None or self.project is None:
+            return
+        path = self.project.folder.root / logic_path(self.project.folder.project.package, fs.form_id)
+        if not path.exists():
+            self.generate_code()
+        self.jump_to(path, 1, target)
+
+    def generate_code(self) -> None:
+        self.save()
+
+    def set_editor_mode(self, mode: str) -> None:
+        if self.project is None or mode not in ("builtin", "vscode"):
+            return
+        settings = self.project.folder.project.editor
+        if settings.mode != mode:
+            settings.mode = mode
+            self.project.mark_settings_dirty()
+
+    def choose_vscode_path(self) -> None:
+        if self.project is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "VS Code executable (code or code.cmd)")
+        if path:
+            self.project.folder.project.editor.vscode_path = path
+            self.project.mark_settings_dirty()
+
+    def confirm_rename(self, plan: RenamePlan) -> str:
+        """Ask how to rename a widget whose name is used in code: "all", "widget" or "cancel"."""
+        dialog = RenameDialog(plan, self)
+        dialog.exec()
+        return dialog.choice
 
     # ------------------------------------------------------------ test helpers
 
@@ -552,3 +775,44 @@ class MainWindow(QMainWindow):
         """Drop a palette widget at client coordinates of the current form (tests, scripting)."""
         view = self.current_view
         return bool(view and view.drop_new(type_id, QPointF(x, y)))
+
+
+class RenameDialog(QDialog):
+    """Shows what renaming a widget changes in code, with the diff, before anything is applied."""
+
+    def __init__(self, plan: RenamePlan, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Rename {plan.old_name} to {plan.new_name}")
+        self.resize(720, 480)
+        self.choice = "cancel"
+        layout = QVBoxLayout(self)
+        lines = []
+        for event, old, new in plan.handlers:
+            lines.append(f"Handler for {event}: {old} → {new}")
+        if plan.error:
+            lines.append(f"The logic file cannot be updated ({plan.error}); only the form would change.")
+        elif plan.touches_code:
+            lines.append("The logic file changes as shown below. Undo does not revert the code change.")
+        text = QLabel("\n".join(lines) or "No code uses this name.")
+        text.setWordWrap(True)
+        layout.addWidget(text)
+        diff = QPlainTextEdit(plan.diff or "(no change to the logic file)")
+        diff.setReadOnly(True)
+        diff.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(diff, 1)
+        buttons = QDialogButtonBox()
+        self.all_button = QPushButton("Rename widget and code")
+        self.all_button.setEnabled(not plan.error)
+        self.widget_button = QPushButton("Rename the widget only")
+        buttons.addButton(self.all_button, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(self.widget_button, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        self.all_button.clicked.connect(lambda: self._done("all"))
+        self.widget_button.clicked.connect(lambda: self._done("widget"))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        (self.widget_button if plan.error else self.all_button).setDefault(True)
+
+    def _done(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()

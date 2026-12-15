@@ -13,6 +13,8 @@ __all__ = ["ProblemsPanel"]
 class ProblemsPanel(QTreeWidget):
     #: (form id, uid) of the problem the user activated.
     activated_problem = Signal(str, str)
+    #: (project-relative file, line) of a code problem the user activated.
+    activated_code = Signal(str, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -27,12 +29,17 @@ class ProblemsPanel(QTreeWidget):
         self.clear()
         for pr in problems:
             icon = "⛔" if pr.severity == "error" else "⚠"
-            item = QTreeWidgetItem(self, [icon, f"{pr.message}  [{pr.code}]", pr.form or "", pr.path or ""])
-            item.setData(0, Qt.ItemDataRole.UserRole, (pr.form or "", pr.uid or ""))
+            where = pr.path or ""
+            if pr.file:
+                where = f"{pr.file}:{pr.line}" if pr.line else pr.file
+            item = QTreeWidgetItem(self, [icon, f"{pr.message}  [{pr.code}]", pr.form or "", where])
+            item.setData(0, Qt.ItemDataRole.UserRole, (pr.form or "", pr.uid or "", pr.file or "", pr.line or 0))
             item.setToolTip(1, str(pr))
         self.resizeColumnToContents(0)
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
-        form, uid = item.data(0, Qt.ItemDataRole.UserRole)
-        if form and uid:
+        form, uid, file, line = item.data(0, Qt.ItemDataRole.UserRole)
+        if file:
+            self.activated_code.emit(file, int(line or 1))
+        elif form and uid:
             self.activated_problem.emit(form, uid)

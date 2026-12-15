@@ -43,3 +43,16 @@ def test_no_command_starts_designer(monkeypatch, tmp_path):
     assert main([]) == 0
     assert main(["design", str(tmp_path)]) == 0
     assert calls == [None, tmp_path]
+
+
+def test_generate(tmp_path, capsys):
+    proj = tmp_path / "app"
+    main(["new", str(proj), "--name", "Gen App", "--package", "genapp"])
+    capsys.readouterr()
+    assert main(["generate", str(proj)]) == 0
+    out = capsys.readouterr().out
+    assert "wrote src/genapp/ui/ui_main.py" in out
+    assert "wrote src/genapp/logic/main.py" in out
+    assert (proj / "src" / "genapp" / "__main__.py").is_file()
+    assert main(["generate", str(proj)]) == 0
+    assert "code is up to date" in capsys.readouterr().out

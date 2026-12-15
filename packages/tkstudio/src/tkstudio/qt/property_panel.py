@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -33,13 +34,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..codegen.naming import FORM_EVENTS, default_handler_name
 from ..design import ops
 from ..design.layout import DropTarget
 from ..model.commands import (
     AddVariable,
     InsertTrack,
     RemoveTrack,
-    RenameWidget,
     SetEventHandler,
     SetFormMeta,
     SetGrid,
@@ -47,18 +48,13 @@ from ..model.commands import (
     SetTrack,
 )
 from ..model.form import TrackDef, Variable, WidgetNode
-from ..widgets.descriptor import EventDef, PropertyDef
+from ..widgets.descriptor import PropertyDef
 from .editors import Editor, LineEditor, StickyPicker, VariableEditor, editor_for, format_pad, parse_pad
 from .session import FormSession
 
 __all__ = ["FORM_EVENTS", "TTK_THEMES", "PropertyPanel"]
 
 TTK_THEMES = ("clam", "alt", "default", "classic", "vista", "winnative", "xpnative")
-FORM_EVENTS = (
-    EventDef("opened", "bind", default=True, doc="The form was built and shown"),
-    EventDef("closing", "bind", doc="The window is closing; the handler can cancel it"),
-    EventDef("<Configure>", "bind", doc="The window was resized or moved"),
-)
 
 
 class PropertyPanel(QWidget):
@@ -66,6 +62,8 @@ class PropertyPanel(QWidget):
     menubar_requested = Signal()
     #: The project's ttk theme was changed.
     theme_changed = Signal(str)
+    #: The project's default code editor changed ("builtin" or "vscode").
+    editor_mode_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -287,6 +285,14 @@ class PropertyPanel(QWidget):
         theme.currentTextChanged.connect(self.theme_changed)
         self.editors["project:theme"] = theme
         g.addRow("ttk theme", theme)
+        code_editor = QComboBox()
+        code_editor.addItem("Built-in", "builtin")
+        code_editor.addItem("VS Code", "vscode")
+        code_editor.setCurrentIndex(max(code_editor.findData(s.project.folder.project.editor.mode), 0))
+        code_editor.setToolTip("Where handlers open by default (project setting)")
+        code_editor.currentIndexChanged.connect(lambda _i: self.editor_mode_changed.emit(code_editor.currentData()))
+        self.editors["project:editor"] = code_editor
+        g.addRow("code editor", code_editor)
         menu_btn = QPushButton("Edit menubar…")
         menu_btn.clicked.connect(self.menubar_requested)
         count = sum(1 for _ in form.menu_items())
@@ -305,7 +311,7 @@ class PropertyPanel(QWidget):
                 "identity:name",
                 LineEditor("str"),
                 lambda: node.name,
-                lambda v: (s.push(RenameWidget(s.form, node.uid, v)) if v else None) or self.refresh(),
+                lambda v: (s.rename_widget(node.uid, v) if v else None) or self.refresh(),
             ),
         )
         type_label = QLineEdit(node.type)
@@ -575,7 +581,8 @@ class PropertyPanel(QWidget):
         row.addWidget(add)
         custom.addRow(row)
         note = QLabel(
-            "Handlers are method names on the form's logic class. Stubs are added to the logic file from milestone M2."
+            "Handlers are methods of the form's logic class. Saving adds a stub for every new handler; "
+            "→ opens a handler (and adds its stub now)."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
@@ -599,12 +606,35 @@ class PropertyPanel(QWidget):
         label = QLabel(("★ " if default else "") + name)
         if doc:
             label.setToolTip(doc)
-        g.addRow(
-            label,
-            self._bind(
-                f"event:{name}", editor, lambda: node.events.get(name).handler if node.events.get(name) else None, set_
-            ),
+        bound = self._bind(
+            f"event:{name}", editor, lambda: node.events.get(name).handler if node.events.get(name) else None, set_
         )
+        go = QToolButton()
+        go.setText("→")
+        go.setToolTip("Open the handler (adds the binding and its stub if needed)")
+        go.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        menu = QMenu(go)
+        menu.addAction("Open in built-in editor", lambda: self._open_handler(node, name, "builtin"))
+        menu.addAction("Open in VS Code", lambda: self._open_handler(node, name, "vscode"))
+        go.setMenu(menu)
+        go.clicked.connect(lambda: self._open_handler(node, name, ""))
+        self.editors[f"go:{name}"] = go
+        row = QHBoxLayout()
+        row.addWidget(bound, 1)
+        row.addWidget(go)
+        g.addRow(label, row)
+
+    def _open_handler(self, node: WidgetNode, event: str, target: str) -> None:
+        """Bind ``on_<name>_<event>`` if the event has no handler yet, then ask to open it."""
+        assert self.session is not None
+        s = self.session
+        binding = node.events.get(event)
+        handler = binding.handler if binding and binding.handler else None
+        if handler is None:
+            handler = default_handler_name(node.name, event)
+            if not s.push(SetEventHandler(s.form, node.uid, event, handler)):
+                return
+        s.handler_requested.emit(handler, target)
 
     # ------------------------------------------------------------ multi-selection
 

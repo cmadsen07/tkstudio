@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M1 (designer window)
+## Status: M2 (code generation)
 
 | Area | State |
 | --- | --- |
@@ -15,7 +15,11 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Grid editing: drop on cells or insert bars, Alt to swap, span handles, arrow-key nudge, row/column headers | done |
 | Notebook and PanedWindow pages, menubar model and tree editor | done |
 | Copy/paste/duplicate, new-project dialog, recent projects, prune empty tracks on save | done |
-| Codegen, stubs, built-in editor (M2); runner and live preview (M3); wire mode (M4); export (M5) | next |
+| Code generation: one readable tkinter UI module per form, regenerated on save | done |
+| Stub manager (libcst): appends handler stubs, never edits or deletes user code, defers on syntax errors | done |
+| Built-in code editor (highlighting, line numbers, go to handler) and VS Code jump | done |
+| Widget rename offers to rename handlers and `self.<name>` uses, with a diff | done |
+| Runner and live preview (M3); wire mode (M4); export (M5) | next |
 
 ## Layout
 
@@ -25,6 +29,8 @@ packages/
     src/tkstudio/model/    ids, form, menu, project, schema, validation, io, commands
     src/tkstudio/widgets/  widget descriptors, the built-in registry, natural sizes
     src/tkstudio/design/   mock grid layout engine and editing operations
+    src/tkstudio/codegen/  UI generator, support-module builder, libcst stub manager
+    src/tkstudio/editor/   VS Code bridge (code --goto)
     src/tkstudio/qt/       designer window: canvas, palette, tree, properties, menubar editor
   tkstudio_runtime/      stdlib-only runtime installed into each project's dev venv
     src/tkstudio_runtime/protocol.py   designer <-> runtime IPC
@@ -54,7 +60,22 @@ tkstudio design demo          # start it with a project open
 tkstudio new demo --name "RF Tool"
 tkstudio validate demo
 tkstudio info demo
+tkstudio generate demo        # regenerate code and add missing stubs (the designer does this on save)
+cd demo/src && python -m rf_tool
 ```
+
+### Generated code
+
+Saving a project writes these files under `src/<package>/`:
+
+| File | Owner |
+| --- | --- |
+| `ui/ui_<form>.py` | TkStudio. Rewritten on every save; a hand-edited copy is backed up to `.tkstudio/backups/` first. |
+| `ui/_tks_support.py` | TkStudio. Helpers copied from `tkstudio_runtime.support` (`FormBase`, `resource_path`, `safe_get`), so the app runs without TkStudio installed. |
+| `logic/<form>.py` | You. Created once; afterwards TkStudio only appends stubs for new handlers. |
+| `app.py`, `__main__.py` | You. Created once if missing. |
+
+Handlers get `on_<widget>_<event>` names. Command and variable-trace handlers take no arguments, bind sequences receive the tk `event`, and a Scale's command receives its value. A `closing` handler that returns `False` keeps the window open.
 
 ### Designer basics
 
@@ -63,7 +84,8 @@ tkstudio info demo
 - Drag the blue handles on the right, bottom or corner of a selected widget to change its row/column span. Arrow keys move the selection by one cell.
 - Click the row/column header strips around the selected grid to set weights or insert and delete tracks. Right-click for the same options plus fill, add page and delete.
 - Drag the square at the form's bottom-right corner to resize it and see how the weights behave.
-- Double-click a widget to bind its default event (``on_<name>_<event>``) and open the Events tab.
+- Double-click a widget to bind its default event (``on_<name>_<event>``), add the handler stub and open it in the code editor. The → buttons in the Events tab do the same for any event; their menu offers the built-in editor or VS Code.
+- F12 opens the current form's logic file, Shift+F12 opens it in VS Code. The default editor is a project setting (Form properties, or `editor.mode` in the `.tkproj`).
 - F2 renames in the object tree; drag items there to re-parent or reorder.
 
 ## Conventions

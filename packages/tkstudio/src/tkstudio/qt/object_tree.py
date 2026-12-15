@@ -7,7 +7,6 @@ from PySide6.QtGui import QDropEvent, QKeyEvent
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeWidget, QTreeWidgetItem, QWidget
 
 from ..design import ops
-from ..model.commands import RenameWidget
 from .session import FormSession
 
 __all__ = ["ObjectTree"]
@@ -114,7 +113,7 @@ class ObjectTree(QTreeWidget):
         uid = item.data(0, UID_ROLE)
         node = self.session.form.find(uid)
         new = item.text(0).split("  [")[0].strip()
-        if new != node.name and not self.session.push(RenameWidget(self.session.form, uid, new)):
+        if new != node.name and not self.session.rename_widget(uid, new):
             self.rebuild()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

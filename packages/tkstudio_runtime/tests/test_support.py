@@ -46,3 +46,83 @@ def test_safe_get():
     assert safe_get(FakeVar(exc=ValueError()), "d") == "d"
     with pytest.raises(KeyError):
         safe_get(FakeVar(exc=KeyError()), 0)
+
+
+# ----------------------------------------------------------------- FormBase
+
+
+class FakeMaster:
+    def __init__(self):
+        self.destroyed = False
+        self.after_calls = []
+
+    def destroy(self):
+        self.destroyed = True
+
+    def after(self, ms, fn):
+        self.after_calls.append((ms, fn))
+
+    def quit(self):
+        pass
+
+
+def make_form(handlers, **methods):
+    from tkstudio_runtime.support import FormBase
+
+    cls = type("Form", (FormBase,), {"_tks_root": "frm_root", "_tks_handlers": handlers, **methods})
+    form = cls()
+    form.master = FakeMaster()
+    return form
+
+
+def test_dispatch_calls_handler_with_args():
+    seen = []
+    form = make_form({("btn", "command"): "on_btn"}, on_btn=lambda self, *a: seen.append(a) or "r")
+    assert form._tks_dispatch("btn", "command")(1, 2) == "r"
+    assert seen == [(1, 2)]
+    assert form._tks_dispatch("other", "command")() is None
+
+
+def test_dispatch_missing_handler_message():
+    form = make_form({("btn", "command"): "on_btn"})
+    with pytest.raises(AttributeError, match=r"Form\.on_btn is not defined; it handles 'command' on 'btn'"):
+        form._tks_dispatch("btn", "command")()
+
+
+def test_dispatch_hook(monkeypatch):
+    from tkstudio_runtime.support import FormBase
+
+    seen = []
+    monkeypatch.setattr(FormBase, "_tks_dispatch_hook", lambda *a: seen.append(a[1:]) or "hooked")
+    form = make_form({("btn", "command"): "on_btn"})
+    assert form._tks_dispatch("btn", "command")("x") == "hooked"
+    assert seen == [("btn", "command", "on_btn", ("x",))]
+
+
+def test_close_can_be_cancelled():
+    keep = make_form({("frm_root", "closing"): "on_close"}, on_close=lambda self: False)
+    keep._tks_close()
+    assert not keep.master.destroyed
+    close = make_form({("frm_root", "closing"): "on_close"}, on_close=lambda self: None)
+    close._tks_close()
+    assert close.master.destroyed
+
+
+def test_smoke_schedules_quit(monkeypatch):
+    form = make_form({})
+    monkeypatch.delenv("TKSTUDIO_SMOKE", raising=False)
+    form._tks_smoke()
+    assert form.master.after_calls == []
+    monkeypatch.setenv("TKSTUDIO_SMOKE", "1")
+    form._tks_smoke()
+    assert [ms for ms, _ in form.master.after_calls] == [2000]
+
+
+def test_resource_path_finds_tkproj_above(monkeypatch, tmp_path):
+    from tkstudio_runtime.support import paths
+
+    (tmp_path / "app.tkproj").write_text("{}")
+    deep = tmp_path / "src" / "pkg" / "ui"
+    deep.mkdir(parents=True)
+    assert paths._project_root_above(deep) == tmp_path
+    assert paths._project_root_above(tmp_path / "src" / "pkg" / "ui", levels=1) is None
