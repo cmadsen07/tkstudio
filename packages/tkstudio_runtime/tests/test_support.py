@@ -20,7 +20,7 @@ def test_resource_path_frozen(monkeypatch, tmp_path):
     assert Path(resource_path("a.txt")) == tmp_path / "a.txt"
 
 
-@pytest.mark.parametrize("bad", ["/etc/passwd", "../x", "assets/../../x"])
+@pytest.mark.parametrize("bad", ["/etc/passwd", "\\etc\\passwd", "../x", "assets/../../x", "..\\x"])
 def test_resource_path_refuses_escape(bad):
     with pytest.raises(ValueError):
         resource_path(bad)

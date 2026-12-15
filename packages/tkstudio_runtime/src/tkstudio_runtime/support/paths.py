@@ -31,6 +31,8 @@ def resource_path(relative: str) -> str:
     bundle can never reach outside itself.
     """
     rel = Path(relative.replace("\\", "/"))
-    if rel.is_absolute() or ".." in rel.parts:
+    # On Windows "/etc/passwd" is not absolute (no drive) but still escapes
+    # via the drive root, and "C:x" is drive-relative, so refuse any anchor.
+    if rel.anchor or ".." in rel.parts:
         raise ValueError(f"resource path must be relative and inside the project: {relative!r}")
     return str(_base_dir() / rel)
