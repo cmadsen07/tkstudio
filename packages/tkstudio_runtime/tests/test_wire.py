@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import importlib
 import os
 import subprocess
@@ -18,7 +19,7 @@ from tkstudio_runtime.dev import DevRun
 from tkstudio_runtime.project import load_project
 from tkstudio_runtime.protocol import ENV_PORT, ENV_TOKEN, encode
 from tkstudio_runtime.support.forms import FormBase
-from tkstudio_runtime.wire import PREVIEW_TAG, WIRE_TAG, Overlay, WidgetIndex, WireMode, tag_tree
+from tkstudio_runtime.wire import PREVIEW_TAG, WIRE_TAG, Overlay, WidgetIndex, WireMode, shown, tag_tree
 
 CTRL = 0x0004
 SHIFT = 0x0001
@@ -29,6 +30,9 @@ def _reset_hooks():
     yield
     FormBase._tks_dispatch_hook = None
     FormBase._tks_build_hook = None
+    # Collect Tk objects here, in the main thread: a collection in another thread
+    # (an IPC reader) that frees a Tk interpreter aborts the process.
+    gc.collect()
 
 
 class Recorder:
@@ -107,6 +111,24 @@ def test_index_resolves_widgets_helpers_and_inner_parts(tkroot):
     assert [str(t) for t in index.toplevels()] == ["."]
     form.btn.destroy()
     assert index.widget("U_BTN") is None
+
+
+def test_shown_skips_hidden_notebook_pages_and_unmanaged_widgets(tkroot):
+    nb = ttk.Notebook(tkroot)
+    nb.grid()
+    pages = [ttk.Frame(nb), ttk.Frame(nb)]
+    for page in pages:
+        nb.add(page, text="p")
+    inner = ttk.Label(pages[1], text="x")
+    inner.grid()
+    loose = ttk.Label(tkroot, text="not gridded")
+    # Before the window is ever mapped, the answer already reflects the layout.
+    assert shown(nb) and shown(pages[0])
+    assert not shown(pages[1]) and not shown(inner)
+    assert not shown(loose)
+    nb.select(1)
+    assert shown(inner) and not shown(pages[0])
+    assert shown(tkroot)
 
 
 def test_tag_tree_puts_the_tag_first_once(tkroot):

@@ -133,6 +133,27 @@ class WidgetIndex:
         return list(out.values())
 
 
+def shown(widget: tk.Misc) -> bool:
+    """Whether ``widget`` is laid out in its window: managed, and not on a hidden notebook page.
+
+    This does not depend on the window being mapped yet, so it gives the same
+    answer right after a build as later (``winfo_ismapped`` is false on Windows
+    until the window first appears).
+    """
+    try:
+        w = widget
+        while w is not None and w.winfo_class() not in ("Tk", "Toplevel"):
+            if not w.winfo_manager():
+                return False
+            parent = w.master
+            if parent is not None and parent.winfo_class() == "TNotebook" and parent.select() != str(w):
+                return False
+            w = parent
+    except tk.TclError:
+        return False
+    return True
+
+
 def descendants(widget: tk.Misc) -> list[tk.Misc]:
     """``widget`` and every widget below it, in creation order."""
     out = [widget]
@@ -207,7 +228,7 @@ class Overlay:
             self.hide()
             return False
         try:
-            if not widget.winfo_exists() or not widget.winfo_ismapped():
+            if not widget.winfo_exists() or not shown(widget):
                 self.hide()
                 return False
             top = widget.winfo_toplevel()
@@ -235,6 +256,11 @@ class Overlay:
         """Follow the target after the window was resized or relaid out."""
         if self.target is not None:
             self.show(self.target)
+
+    def forget(self) -> None:
+        """Drop the frames and the target (they belong to a window that is going away)."""
+        self.target = None
+        self._frames = []
 
     def hide(self) -> None:
         self.target = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import subprocess
 import sys
@@ -22,6 +23,9 @@ def _reset_hook():
     yield
     FormBase._tks_dispatch_hook = None
     FormBase._tks_build_hook = None
+    # Collect Tk objects here, in the main thread: a collection in another thread
+    # (an IPC reader) that frees a Tk interpreter aborts the process.
+    gc.collect()
 
 
 def test_position_helpers():

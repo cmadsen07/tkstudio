@@ -29,7 +29,7 @@ from typing import Any
 from .client import IpcClient
 from .errors import ErrorReporter
 from .project import ProjectInfo
-from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode
+from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode, shown
 
 __all__ = ["DevRun", "find_form_class", "parse_position"]
 
@@ -205,6 +205,13 @@ class DevRun:
             return
         self._report_position()
         root, self.root = self.root, None
+        # Drop every reference to the window's widgets, so nothing keeps the Tk
+        # interpreter alive until a garbage collection in some other thread.
+        self.index.clear()
+        self.highlight.forget()
+        if self.wire is not None:
+            self.wire.hover.forget()
+        self.form_obj = None
         with contextlib.suppress(tk.TclError):
             root.destroy()
 
@@ -297,7 +304,7 @@ class DevRun:
             if widget is None:
                 continue
             try:
-                if not widget.winfo_ismapped():
+                if not shown(widget):
                     continue
                 out[uid] = [
                     widget.winfo_rootx() - rx,
