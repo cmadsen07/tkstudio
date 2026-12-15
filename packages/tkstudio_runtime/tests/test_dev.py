@@ -21,6 +21,7 @@ from tkstudio_runtime.support.forms import FormBase
 def _reset_hook():
     yield
     FormBase._tks_dispatch_hook = None
+    FormBase._tks_build_hook = None
 
 
 def test_position_helpers():

@@ -238,6 +238,7 @@ class _UIGenerator:
         out.line(1, "def __init__(self, master):")
         out.line(2, "self.master = master")
         out.line(2, "self._build_ui(master)")
+        out.line(2, "self._tks_built()")
         out.line(0)
         out.line(1, "def _build_ui(self, master):")
         out.lines.extend(build.lines)

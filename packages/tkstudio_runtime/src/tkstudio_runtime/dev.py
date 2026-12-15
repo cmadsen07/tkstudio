@@ -2,8 +2,12 @@
 
 Preview builds a form's generated UI class in a real Tk window with every
 event handler switched off, and rebuilds it in place on ``preview.reload``.
+Clicking a widget there selects it in the designer, and the designer's
+selection is outlined in the window (``highlight``).
 Run mode starts the app the way ``python -m <package>`` does (or opens a
-single non-entry form) with tracebacks forwarded to the designer.
+single non-entry form) with tracebacks forwarded to the designer. Wire mode is
+run mode plus the ``TkStudioWire`` bindtag (see :mod:`.wire`): Ctrl+click on a
+widget tells the designer to open its handler instead of clicking it.
 
 In both modes an ``after(20)`` pump on the Tk main thread handles messages
 from the designer and reports the window position.
@@ -25,6 +29,7 @@ from typing import Any
 from .client import IpcClient
 from .errors import ErrorReporter
 from .project import ProjectInfo
+from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode
 
 __all__ = ["DevRun", "find_form_class", "parse_position"]
 
@@ -83,6 +88,8 @@ class DevRun:
         form: str,
         client: IpcClient | None = None,
         position: tuple[int, int] | None = None,
+        *,
+        wire_modifier: str = "Control",
     ) -> None:
         self.info = info
         self.mode = mode
@@ -96,6 +103,11 @@ class DevRun:
         self._last_position: tuple[int, int] | None = None
         self._restore: list[Callable[[], None]] = []
         self.builds = 0
+        self.index = WidgetIndex()
+        self.highlight = Overlay("select", "#1e6fd9")
+        self.highlight_uid: str | None = None
+        self.wire = WireMode(self.index, self.send, wire_modifier) if mode == "wire" else None
+        self.preview_select = PreviewSelect(self.index, self.send) if mode == "preview" else None
 
     # ------------------------------------------------------------ messaging
 
@@ -133,6 +145,7 @@ class DevRun:
         self._tick += 1
         if self._tick % POSITION_EVERY == 0:
             self._report_position()
+            self.highlight.refresh()
         if self.root is not None:
             root.after(PUMP_MS, self._pump)
 
@@ -154,7 +167,38 @@ class DevRun:
         elif kind == "preview.reload" and self.mode == "preview":
             source = msg.get("source")
             self.build_preview(str(msg["form"]), source if isinstance(source, str) else None)
-        # hello.ack needs no action; highlight arrives with wire mode (M4).
+        elif kind == "highlight":
+            uid = msg.get("uid")
+            self.set_highlight(uid if isinstance(uid, str) else None)
+        elif kind == "geometry.request":
+            self.send_geometry()
+        # hello.ack needs no action.
+
+    # ------------------------------------------------------------ forms and widgets
+
+    def on_form_built(self, form: Any) -> None:
+        """``FormBase._tks_built`` hook: index the form's widgets and add the mode's bindtags."""
+        self.index.add_form(form)
+        master = getattr(form, "master", None)
+        if not isinstance(master, tk.Misc):
+            return
+        if self.wire is not None:
+            self.wire.install(master)
+        if self.preview_select is not None:
+            self.preview_select.install(master)
+
+    def hook_forms(self, base: type) -> None:
+        """Have ``base`` (a project's ``FormBase``) report every form it builds."""
+        base._tks_build_hook = self.on_form_built  # type: ignore[attr-defined]
+        self._restore.append(lambda: setattr(base, "_tks_build_hook", None))
+
+    def set_highlight(self, uid: str | None) -> bool:
+        """Outline the widget ``uid`` (``None`` clears). Returns whether it is shown."""
+        self.highlight_uid = uid
+        if uid is None:
+            self.highlight.hide()
+            return False
+        return self.highlight.show(self.index.outer(uid))
 
     def quit(self) -> None:
         if self.root is None:
@@ -205,14 +249,19 @@ class DevRun:
         self.form = form
         self._clear(root)
         self.form_obj = None
+        self.index.clear()
+        self.highlight.hide()
         try:
             cls = self.load_ui_class(form, source)
             # No user logic in the preview: every event is routed to a no-op.
             base = next(c for c in cls.__mro__ if c.__name__ == "FormBase")
             base._tks_dispatch_hook = _no_handler
+            base._tks_build_hook = self.on_form_built
             if self.info.ttk_theme and form != self.info.entry_form:
                 ttk.Style(root).theme_use(self.info.ttk_theme)
             self.form_obj = cls(root)
+            if self.form_obj not in self.index.forms:  # a UI module generated before M4
+                self.on_form_built(self.form_obj)
         except Exception:
             fields = self.reporter.report_current()
             self._clear(root)
@@ -223,30 +272,53 @@ class DevRun:
         self.builds += 1
         root.title(PREVIEW_PREFIX + root.title())
         root.update_idletasks()
-        self.send("geometry", form=form, widgets=self.geometry())
+        if self.highlight_uid is not None:
+            self.set_highlight(self.highlight_uid)
+        self.send_geometry()
         self.log(f"preview of form {form!r} built")
         return True
 
     def geometry(self) -> dict[str, list[int]]:
-        """uid -> [x, y, width, height] relative to the window, for every built widget."""
+        """uid -> [x, y, width, height] relative to the window, for every widget on screen.
+
+        A scrolled widget reports its wrapper frame, the thing that takes the grid
+        cell, so the numbers compare with the designer's mock layout.
+        """
         out: dict[str, list[int]] = {}
-        root, obj = self.root, self.form_obj
-        if root is None or obj is None:
+        root = self.root
+        if root is None:
             return out
-        rx, ry = root.winfo_rootx(), root.winfo_rooty()
-        for name, uid in getattr(obj, "_tks_uids", {}).items():
-            widget = getattr(obj, name, None)
-            if isinstance(widget, tk.Misc):
-                try:
-                    out[uid] = [
-                        widget.winfo_rootx() - rx,
-                        widget.winfo_rooty() - ry,
-                        widget.winfo_width(),
-                        widget.winfo_height(),
-                    ]
-                except tk.TclError:
+        try:
+            rx, ry = root.winfo_rootx(), root.winfo_rooty()
+        except tk.TclError:
+            return out
+        for uid in self.index.uids():
+            widget = self.index.outer(uid)
+            if widget is None:
+                continue
+            try:
+                if not widget.winfo_ismapped():
                     continue
+                out[uid] = [
+                    widget.winfo_rootx() - rx,
+                    widget.winfo_rooty() - ry,
+                    widget.winfo_width(),
+                    widget.winfo_height(),
+                ]
+            except tk.TclError:
+                continue
         return out
+
+    def send_geometry(self) -> None:
+        root = self.root
+        if root is None:
+            return
+        try:
+            root.update_idletasks()
+            size = [root.winfo_width(), root.winfo_height()]
+        except tk.TclError:
+            return
+        self.send("geometry", form=self.form, widgets=self.geometry(), size=size)
 
     def run_preview(self) -> int:
         root = tk.Tk()
@@ -276,9 +348,22 @@ class DevRun:
         tk.Tk.__init__ = init  # type: ignore[method-assign]
         self._restore.append(lambda: setattr(tk.Tk, "__init__", original))
 
+    def _hook_support(self) -> None:
+        """Hook the project's own ``FormBase`` (in ``ui/_tks_support.py``) before the app imports its forms."""
+        name = f"{self.info.package}.ui._tks_support"
+        try:
+            support = importlib.import_module(name)
+        except Exception as exc:  # the app's own import will report it properly
+            print(f"tkstudio_runtime: cannot import {name}: {exc}", file=sys.stderr)
+            return
+        base = getattr(support, "FormBase", None)
+        if isinstance(base, type):
+            self.hook_forms(base)
+
     def run_app(self) -> int:
         """Run the app; returns the exit code (1 after an uncaught exception at startup)."""
         self._hook_tk()
+        self._hook_support()
         self.reporter.install()
         self._restore.append(self.reporter.uninstall)
         try:

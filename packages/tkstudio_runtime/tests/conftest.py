@@ -28,6 +28,7 @@ class MainFormUI(FormBase):
     def __init__(self, master):
         self.master = master
         self._build_ui(master)
+        self._tks_built()
 
     def _build_ui(self, master):
         master.title("Demo")
