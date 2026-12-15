@@ -1,10 +1,11 @@
 """Command-line entry point.
 
+    tkstudio                       start the designer
+    tkstudio design [project]      start the designer, optionally opening a project
     tkstudio new <folder> --name "My App" [--package myapp] [--theme clam]
     tkstudio validate <project folder or .tkproj> [--json]
     tkstudio info <project folder or .tkproj>
 
-The designer GUI will be started by ``tkstudio`` with no arguments (M1).
 Exit codes: 0 ok, 1 validation errors, 2 usage or load error.
 """
 
@@ -58,10 +59,25 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_design(args: argparse.Namespace) -> int:
+    try:
+        import PySide6  # noqa: F401
+    except ImportError:
+        print('error: the designer needs PySide6; install it with: pip install "tkstudio[gui]"', file=sys.stderr)
+        return 2
+    from .qt.app import run
+
+    return run(Path(args.project) if args.project else None)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tkstudio", description="Visual GUI builder for tkinter.")
     parser.add_argument("--version", action="version", version=f"tkstudio {__version__}")
     sub = parser.add_subparsers(dest="command")
+
+    design = sub.add_parser("design", help="start the designer (the default with no command)")
+    design.add_argument("project", nargs="?", default=None)
+    design.set_defaults(func=_cmd_design)
 
     new = sub.add_parser("new", help="create a new project")
     new.add_argument("folder")
@@ -85,9 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
-        parser.print_help()
-        print("\nThe designer window arrives in milestone M1.", file=sys.stderr)
-        return 2
+        args = parser.parse_args(["design"])
     try:
         return int(args.func(args))
     except (ModelError, ValueError, FileExistsError) as exc:

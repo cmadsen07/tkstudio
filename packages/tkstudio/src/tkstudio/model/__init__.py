@@ -14,12 +14,14 @@ from .form import (
 )
 from .ids import is_uid, new_uid
 from .io import ProjectFolder, atomic_write_text
+from .menu import MENU_KINDS, MenuItem
 from .project import PROJECT_SCHEMA, EditorSettings, ExportProfile, Project, VersionInfo
 from .schema import load_form_dict, load_project_dict, migrate, migration
 from .validation import Problem, has_errors, validate_form, validate_project
 
 __all__ = [
     "FORM_SCHEMA",
+    "MENU_KINDS",
     "PROJECT_SCHEMA",
     "EditorSettings",
     "EventBinding",
@@ -28,6 +30,7 @@ __all__ = [
     "FormMeta",
     "GridCell",
     "GridDef",
+    "MenuItem",
     "ModelError",
     "NotFoundError",
     "Problem",

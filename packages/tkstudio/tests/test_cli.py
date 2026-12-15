@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from tkstudio.cli import main
 
 
@@ -32,5 +34,12 @@ def test_load_error_exit_code(tmp_path, capsys):
     assert "error:" in capsys.readouterr().err
 
 
-def test_no_command(capsys):
-    assert main([]) == 2
+def test_no_command_starts_designer(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    import tkstudio.qt.app as app
+
+    calls = []
+    monkeypatch.setattr(app, "run", lambda project=None: calls.append(project) or 0)
+    assert main([]) == 0
+    assert main(["design", str(tmp_path)]) == 0
+    assert calls == [None, tmp_path]
