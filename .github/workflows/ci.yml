@@ -33,7 +33,11 @@ jobs:
         run: |
           python -m ruff check .
           python -m ruff format --check .
-      - name: Test runtime
+      - name: Test runtime (Linux, Tk under Xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest packages/tkstudio_runtime
+      - name: Test runtime (Windows)
+        if: runner.os == 'Windows'
         run: python -m pytest packages/tkstudio_runtime
       - name: Test designer (Linux, Tk under Xvfb)
         if: runner.os == 'Linux'

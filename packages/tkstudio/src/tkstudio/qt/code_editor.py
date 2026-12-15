@@ -237,6 +237,8 @@ class CodePane(QWidget):
     vscode_requested = Signal(str, int)
     #: A status message for the window.
     status = Signal(str)
+    #: The file was written to disk.
+    saved = Signal()
 
     def __init__(self, path: Path, class_name: str | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -351,6 +353,7 @@ class CodePane(QWidget):
         self.banner.hide()
         self._watch()
         self.changed.emit()
+        self.saved.emit()
         return True
 
     def replace_text(self, text: str, *, save_if_clean: bool = True) -> None:

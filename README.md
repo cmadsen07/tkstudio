@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M2 (code generation)
+## Status: M3 (runner and live preview)
 
 | Area | State |
 | --- | --- |
@@ -19,7 +19,10 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Stub manager (libcst): appends handler stubs, never edits or deletes user code, defers on syntax errors | done |
 | Built-in code editor (highlighting, line numbers, go to handler) and VS Code jump | done |
 | Widget rename offers to rename handlers and `self.<name>` uses, with a diff | done |
-| Runner and live preview (M3); wire mode (M4); export (M5) | next |
+| Live preview (F7): the current form in a real tkinter window, rebuilt on save and 0.5 s after each edit | done |
+| Run (F5) in a separate process, Output panel with clickable `file:line` links, runtime errors in Problems | done |
+| Auto-restart of a running app when files are saved (in TkStudio or another editor); Stop (Shift+F5) | done |
+| Wire mode (M4); export (M5) | next |
 
 ## Layout
 
@@ -31,9 +34,11 @@ packages/
     src/tkstudio/design/   mock grid layout engine and editing operations
     src/tkstudio/codegen/  UI generator, support-module builder, libcst stub manager
     src/tkstudio/editor/   VS Code bridge (code --goto)
+    src/tkstudio/runner/   how dev runs are launched (interpreter, command line, environment, output links)
     src/tkstudio/qt/       designer window: canvas, palette, tree, properties, menubar editor
   tkstudio_runtime/      stdlib-only runtime installed into each project's dev venv
     src/tkstudio_runtime/protocol.py   designer <-> runtime IPC
+    src/tkstudio_runtime/run.py        python -m tkstudio_runtime.run (preview and run modes)
     src/tkstudio_runtime/support/      helpers vendored into exported apps
 ```
 
@@ -76,6 +81,14 @@ Saving a project writes these files under `src/<package>/`:
 | `app.py`, `__main__.py` | You. Created once if missing. |
 
 Handlers get `on_<widget>_<event>` names. Command and variable-trace handlers take no arguments, bind sequences receive the tk `event`, and a Scale's command receives its value. A `closing` handler that returns `False` keeps the window open.
+
+### Running and previewing
+
+- **F7** toggles the live preview: the current form in a real tkinter window, titled `[Preview] …`. No handlers run in it. It rebuilds when you save, when you switch form tabs, and (with Run > Refresh preview while editing, on by default) half a second after each change. The preview is the reference when it differs from the canvas.
+- **F5** saves and runs the app from its entry form in a separate process, using `.tkstudio/venv` if the project has one and TkStudio's own Python otherwise. Press F5 again to restart, **Shift+F5** to stop.
+- Saving restarts a running app, including saves made in VS Code. The window reopens where you left it.
+- stdout and stderr appear in the Output panel. Click a traceback line to open that file and line. Uncaught exceptions also appear in Problems, pointing at the innermost line in your project.
+- The runtime also runs without the designer: `python -m tkstudio_runtime.run --project demo --form main --mode run` (or `--mode preview`).
 
 ### Designer basics
 
