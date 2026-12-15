@@ -43,6 +43,7 @@ __all__ = [
     "analyze_project",
     "app_template",
     "ensure_handler",
+    "ensure_support",
     "form_stubs",
     "generate_project",
     "locate_handler",
@@ -201,6 +202,32 @@ def _form_errors(form: Form) -> bool:
 # ------------------------------------------------------------------ generation
 
 
+def _package_inits(folder: ProjectFolder) -> list[tuple[Path, str]]:
+    project = folder.project
+    pkg = folder.root / "src" / project.package
+    return [
+        (pkg / "__init__.py", f'"""{project.name}."""\n'),
+        (pkg / "ui" / "__init__.py", '"""Generated UI modules. TkStudio rewrites everything here; do not edit."""\n'),
+        (pkg / "logic" / "__init__.py", ""),
+    ]
+
+
+def ensure_support(folder: ProjectFolder) -> list[str]:
+    """Write the package ``__init__`` files and ``_tks_support.py`` if they are missing.
+
+    The live preview imports generated UI code that it receives over IPC, so
+    it needs these on disk even before the first save. Returns the files written.
+    """
+    report = GenerationReport()
+    for init, text in _package_inits(folder):
+        _ensure_file(folder, init, text, FileIO(), report)
+    support = folder.root / support_path(folder.project.package)
+    if not support.exists():
+        atomic_write_text(support, support_source())
+        report.written.append(_rel(folder, support))
+    return report.written
+
+
 def generate_project(
     folder: ProjectFolder,
     registry: WidgetRegistry,
@@ -222,11 +249,7 @@ def generate_project(
     root = folder.root
     pkg = root / "src" / package
 
-    for init, text in (
-        (pkg / "__init__.py", f'"""{project.name}."""\n'),
-        (pkg / "ui" / "__init__.py", '"""Generated UI modules. TkStudio rewrites everything here; do not edit."""\n'),
-        (pkg / "logic" / "__init__.py", ""),
-    ):
+    for init, text in _package_inits(folder):
         _ensure_file(folder, init, text, FileIO(), report)
     _write_generated(folder, root / support_path(package), support_source(), report, stamp, None)
 

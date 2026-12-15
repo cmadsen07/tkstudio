@@ -43,9 +43,10 @@ MESSAGE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "wire.pick": ("r2d", ("uid", "widget_type", "shift")),
     "select": ("r2d", ("uid",)),
     "highlight": ("d2r", ("uid",)),
-    "preview.reload": ("d2r", ("form",)),
+    "preview.reload": ("d2r", ("form",)),  # optional "source": generated UI module text
     "geometry": ("r2d", ("widgets",)),
-    "error": ("r2d", ("traceback", "file", "line")),
+    "error": ("r2d", ("traceback", "file", "line")),  # also "message"; file/line may be null
+    "window": ("r2d", ("x", "y")),  # top-level window position, so a restart reopens it there
     "log": ("r2d", ("level", "text")),
     "var.changed": ("r2d", ("name", "value")),
     "imports.trace": ("r2d", ("modules",)),

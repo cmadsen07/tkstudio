@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, QPointF, QSettings, Qt, QTimer
+from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -26,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..codegen import RenamePlan
+from ..codegen import RenamePlan, ensure_support, generate_ui
 from ..codegen.naming import logic_path
 from ..codegen.project import FileIO
 from ..design import ops
@@ -35,20 +37,27 @@ from ..model.commands import SetFormMeta, SetMenubar
 from ..model.errors import ModelError
 from ..model.form import WidgetNode
 from ..model.io import atomic_write_text
+from ..model.validation import Problem, has_errors, validate_form
+from ..runner import RunConfig, runtime_problem
 from .canvas import FormView
 from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
 from .new_project import NewProjectDialog
 from .object_tree import ObjectTree
+from .output import OutputPanel
 from .palette import MENUBAR_TYPE, Palette
 from .problems import ProblemsPanel
 from .property_panel import PropertyPanel
+from .runner import RunnerController
 from .session import FormSession, ProjectSession
 
 __all__ = ["CLIPBOARD_MIME", "MainWindow"]
 
 CLIPBOARD_MIME = "application/x-tkstudio-widgets"
 MAX_RECENT = 8
+PREVIEW_DELAY_MS = 500
+RESTART_DELAY_MS = 300
+OWN_WRITE_GRACE_S = 1.5
 
 
 class MainWindow(QMainWindow):
@@ -56,6 +65,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings or QSettings("TkStudio", "TkStudio")
         self.project: ProjectSession | None = None
+        self._suppress_restart = False
+        self._own_write_at = 0.0
         self.views: dict[str, FormView] = {}
         self.code_panes: dict[Path, CodePane] = {}
         self.resize(1400, 860)
@@ -73,18 +84,24 @@ class MainWindow(QMainWindow):
         self.tree = ObjectTree()
         self.props = PropertyPanel()
         self.problems = ProblemsPanel()
+        self.output = OutputPanel()
         palette_dock = self._dock(self.palette, "Palette", Qt.DockWidgetArea.LeftDockWidgetArea)
         tree_dock = self._dock(self.tree, "Object tree", Qt.DockWidgetArea.RightDockWidgetArea)
         props_dock = self._dock(self.props, "Properties", Qt.DockWidgetArea.RightDockWidgetArea)
         problems_dock = self._dock(self.problems, "Problems", Qt.DockWidgetArea.BottomDockWidgetArea)
+        output_dock = self._dock(self.output, "Output", Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.tabifyDockWidget(problems_dock, output_dock)
+        problems_dock.raise_()
+        self.output_dock = output_dock
         self.resizeDocks([palette_dock, props_dock], [200, 380], Qt.Orientation.Horizontal)
         self.resizeDocks([tree_dock, props_dock], [220, 560], Qt.Orientation.Vertical)
-        self.resizeDocks([problems_dock], [130], Qt.Orientation.Vertical)
+        self.resizeDocks([problems_dock], [160], Qt.Orientation.Vertical)
         self.palette.activated.connect(self.add_from_palette)
         self.props.menubar_requested.connect(self.edit_menubar)
         self.props.theme_changed.connect(self.set_theme)
         self.problems.activated_problem.connect(self._goto_problem)
         self.problems.activated_code.connect(lambda rel, line: self.open_project_file(rel, line))
+        self.output.location_activated.connect(lambda path, line: self.jump_to(Path(path), line))
         self.props.editor_mode_changed.connect(self.set_editor_mode)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -92,6 +109,32 @@ class MainWindow(QMainWindow):
         self._problems_timer.setSingleShot(True)
         self._problems_timer.setInterval(250)
         self._problems_timer.timeout.connect(self.update_problems)
+
+        # Dev runs: the app (F5) and the live preview (F7) are separate processes.
+        #: Errors reported by the running app and by the preview, shown in Problems.
+        self.runtime_problems: list[Problem] = []
+        self.preview_problems: list[Problem] = []
+        self.app_runner = RunnerController("app", self)
+        self.preview_runner = RunnerController("preview", self)
+        for runner in (self.app_runner, self.preview_runner):
+            runner.output.connect(self.output.append_text)
+            runner.error_reported.connect(lambda msg, runner=runner: self._on_runtime_error(runner, msg))
+            runner.state_changed.connect(lambda _s: self._sync_actions())
+            runner.message.connect(self._on_runtime_message)
+        self.preview_runner.connected.connect(self.reload_preview)
+        self.preview_runner.finished.connect(self._on_preview_finished)
+        self.preview_form: str | None = None
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(PREVIEW_DELAY_MS)
+        self._preview_timer.timeout.connect(self.reload_preview)
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.setInterval(RESTART_DELAY_MS)
+        self._restart_timer.timeout.connect(self._restart_app)
+        self.code_watcher = QFileSystemWatcher(self)
+        self.code_watcher.fileChanged.connect(self._on_code_file_changed)
+        self.code_watcher.directoryChanged.connect(self._on_code_file_changed)
 
         self._build_actions()
         self._build_menus()
@@ -162,10 +205,22 @@ class MainWindow(QMainWindow):
         self.a_zoom_reset = self._act(
             "Reset zoom", lambda: self.current_view and self.current_view.reset_zoom(), "Ctrl+0"
         )
+        self.a_run = self._act("&Run", self.run_app, "F5", "Save, then run the app (restarts it if it is running)")
+        self.a_stop = self._act("&Stop", self.stop_app, "Shift+F5", "Stop the running app")
+        self.a_preview = QAction("Live &preview", self)
+        self.a_preview.setCheckable(True)
+        self.a_preview.setShortcut(QKeySequence("F7"))
+        self.a_preview.setToolTip("Show the current form in a real tkinter window (no user logic runs)")
+        self.a_preview.setStatusTip(self.a_preview.toolTip())
+        self.a_preview.toggled.connect(self.set_preview)
+        self.a_auto_refresh = QAction("Refresh preview while editing", self)
+        self.a_auto_refresh.setCheckable(True)
+        self.a_auto_refresh.setChecked(self.settings.value("preview_auto_refresh", True, type=bool))
+        self.a_auto_refresh.setStatusTip("Rebuild the preview 0.5 s after each change, without saving")
+        self.a_auto_refresh.toggled.connect(lambda on: self.settings.setValue("preview_auto_refresh", on))
+        self.a_clear_output = self._act("Clear output", self.output.clear)
         later = {
-            "run": ("Run", "F5", "M3"),
             "wire": ("Wire mode", "F6", "M4"),
-            "preview": ("Live preview", "F7", "M3"),
             "export": ("Export…", "Ctrl+E", "M5"),
         }
         self.later_actions: dict[str, QAction] = {}
@@ -216,6 +271,12 @@ class MainWindow(QMainWindow):
         for dock in self.findChildren(QDockWidget):
             v.addAction(dock.toggleViewAction())
         r = mb.addMenu("&Run")
+        r.addActions([self.a_run, self.a_stop])
+        r.addSeparator()
+        r.addActions([self.a_preview, self.a_auto_refresh])
+        r.addSeparator()
+        r.addAction(self.a_clear_output)
+        r.addSeparator()
         r.addActions(list(self.later_actions.values()))
         h = mb.addMenu("&Help")
         h.addAction(self._act("About TkStudio", self._about))
@@ -227,6 +288,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.a_undo, self.a_redo])
         tb.addSeparator()
+        tb.addActions([self.a_run, self.a_stop, self.a_preview])
         tb.addActions(list(self.later_actions.values()))
         self.target = QComboBox()
         self.target.addItems(["Windows", "Linux"])
@@ -261,6 +323,7 @@ class MainWindow(QMainWindow):
             view.status.connect(self.show_status)
             fs.error.connect(self.show_status)
             fs.changed.connect(self._schedule_problems)
+            fs.changed.connect(lambda fid=fid: self._form_changed(fid))
             fs.changed.connect(self._sync_actions)
             fs.selection_changed.connect(self._sync_actions)
             fs.bridge.changed.connect(self._sync_actions)
@@ -282,6 +345,9 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def _teardown(self) -> None:
+        self.stop_runners(wait=True)
+        self.runtime_problems = []
+        self.preview_problems = []
         self.tree.set_session(None)
         self.props.set_session(None)
         self.views.clear()
@@ -340,21 +406,32 @@ class MainWindow(QMainWindow):
         self.settings.setValue("last_dir", str(dialog.folder().parent))
         self.load_project(session)
 
-    def save(self) -> bool:
-        """Save open code files, then the project, then regenerate the code."""
+    def save(self, restart: bool = True) -> bool:
+        """Save open code files, then the project, then regenerate the code.
+
+        A running app restarts and the live preview rebuilds, unless ``restart`` is False.
+        """
         if self.project is None:
             return True
-        for pane in self.code_panes.values():
-            if pane.modified and not pane.save():
-                return False
+        self._suppress_restart = True  # one restart for the whole save, not one per file
+        self._own_write_at = time.monotonic()
         try:
-            report = self.project.save()
-        except OSError as exc:
-            QMessageBox.critical(self, "Save failed", str(exc))
-            return False
+            for pane in self.code_panes.values():
+                if pane.modified and not pane.save():
+                    return False
+            try:
+                report = self.project.save()
+            except OSError as exc:
+                QMessageBox.critical(self, "Save failed", str(exc))
+                return False
+        finally:
+            self._suppress_restart = False
+            self._own_write_at = time.monotonic()
         self.show_status(f"Saved {self.project.folder.project_file.name}: {report.summary()}")
         self._update_title()
         self.update_problems()
+        if restart:
+            self._after_save()
         return True
 
     def is_dirty(self) -> bool:
@@ -389,6 +466,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.maybe_save():
+            self.stop_runners(wait=True)
             event.accept()
         else:
             event.ignore()
@@ -423,6 +501,8 @@ class MainWindow(QMainWindow):
         self.tree.set_session(fs)
         self.props.set_session(fs)
         self._sync_actions()
+        if fs is not None and self.preview_runner.is_active and fs.form_id != self.preview_form:
+            self.reload_preview()
 
     def _sync_actions(self) -> None:
         fs = self.current
@@ -440,6 +520,10 @@ class MainWindow(QMainWindow):
             act.setEnabled(has)
         for act in (self.a_open_logic, self.a_open_logic_vscode, self.a_generate, self.a_vscode_path):
             act.setEnabled(self.project is not None)
+        self.a_run.setEnabled(self.project is not None)
+        self.a_run.setText("&Restart" if self.app_runner.is_active else "&Run")
+        self.a_stop.setEnabled(self.app_runner.is_active)
+        self.a_preview.setEnabled(self.project is not None)
         self._update_status()
 
     def _update_title(self) -> None:
@@ -471,7 +555,7 @@ class MainWindow(QMainWindow):
 
     def update_problems(self) -> None:
         if self.project is not None:
-            self.problems.set_problems(self.project.problems())
+            self.problems.set_problems(self.project.problems() + self.runtime_problems + self.preview_problems)
 
     def _goto_problem(self, form_id: str, uid: str) -> None:
         if self.project is None or form_id not in self.project.forms:
@@ -604,8 +688,168 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About TkStudio",
-            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M2: code generation.",
+            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M3: runner and live preview.",
         )
+
+    # ------------------------------------------------------------ dev runs
+
+    def _run_config(self, form: str, mode: str) -> RunConfig:
+        assert self.project is not None
+        return RunConfig(self.project.folder.root, form, mode)
+
+    def run_app(self) -> bool:
+        """F5: save, then start the app from its entry form (or restart it)."""
+        if self.project is None:
+            return False
+        self._restart_timer.stop()
+        # Always save: it also writes app.py, __main__.py and stubs the run needs.
+        if not self.save(restart=False):
+            return False
+        self.runtime_problems = []
+        self.update_problems()
+        self.output.root = self.project.folder.root
+        config = self._run_config(self.project.folder.project.entry_form, "run")
+        self.app_runner.restart(config)
+        self._watch_code()
+        self._sync_actions()
+        return True
+
+    def stop_app(self) -> None:
+        self._restart_timer.stop()
+        self.app_runner.stop()
+
+    def _restart_app(self) -> None:
+        if self.project is not None and self.app_runner.is_active:
+            self.output.append_text("Files changed; restarting the app.\n", "info")
+            self.runtime_problems = []
+            self.update_problems()
+            self.app_runner.restart()
+
+    def schedule_restart(self) -> None:
+        """Restart a running app shortly (several saves in a row restart it once)."""
+        if self.app_runner.is_active:
+            self._restart_timer.start()
+
+    def _after_save(self) -> None:
+        self.schedule_restart()
+        if self.preview_runner.is_active:
+            self._preview_timer.stop()
+            self.reload_preview()
+
+    def _watch_code(self) -> None:
+        """Watch the package's Python files so a save in VS Code restarts the app too."""
+        if self.project is None:
+            return
+        pkg = self.project.folder.root / "src" / self.project.folder.project.package
+        paths = [str(p) for p in (pkg, pkg / "logic") if p.is_dir()]
+        paths += [str(p) for p in pkg.rglob("*.py") if p.is_file()]
+        known = set(self.code_watcher.files()) | set(self.code_watcher.directories())
+        new = [p for p in paths if p not in known]
+        if new:
+            self.code_watcher.addPaths(new)
+
+    def _on_code_file_changed(self, _path: str) -> None:
+        QTimer.singleShot(50, self._watch_code)
+        # The designer's own save already restarts the app; this is for saves made elsewhere.
+        if time.monotonic() - self._own_write_at > OWN_WRITE_GRACE_S:
+            self.schedule_restart()
+
+    def _on_runtime_message(self, msg: dict) -> None:
+        if msg["type"] == "log":
+            self.output.append_text(f"{msg['text']}\n", "info")
+
+    def _on_runtime_error(self, runner: RunnerController, msg: dict) -> None:
+        problem = runtime_problem(msg)
+        if runner is self.preview_runner:
+            problem = dataclasses.replace(problem, code="preview-error")
+            self.preview_problems.append(problem)
+        else:
+            self.runtime_problems.append(problem)
+        self.update_problems()
+        where = f" ({problem.file}:{problem.line})" if problem.file else ""
+        self.show_status(f"Runtime error: {problem.message}{where}")
+
+    # ------------------------------------------------------------ live preview
+
+    def set_preview(self, on: bool) -> None:
+        """F7: open or close the live tkinter preview of the current form."""
+        if self.a_preview.isChecked() != on:
+            self.a_preview.setChecked(on)  # re-enters through toggled
+            return
+        if not on:
+            self._preview_timer.stop()
+            self.preview_runner.stop()
+            return
+        if self.project is None:
+            self.a_preview.setChecked(False)
+            return
+        if self.preview_runner.is_active:
+            return
+        try:
+            ensure_support(self.project.folder)
+        except OSError as exc:
+            self.show_status(f"Cannot write the support module: {exc}")
+            self.a_preview.setChecked(False)
+            return
+        fs = self.current or self.project.entry
+        self.preview_form = fs.form_id
+        self.output.root = self.project.folder.root
+        self.preview_runner.start(self._run_config(fs.form_id, "preview"))
+
+    def _on_preview_finished(self, _code: int) -> None:
+        self.preview_form = None
+        if self.preview_problems:
+            self.preview_problems = []
+            self.update_problems()
+        self._preview_timer.stop()
+        if self.a_preview.isChecked():
+            self.a_preview.blockSignals(True)
+            self.a_preview.setChecked(False)
+            self.a_preview.blockSignals(False)
+        self._sync_actions()
+
+    def _form_changed(self, fid: str) -> None:
+        if self.preview_runner.is_active and fid == self.preview_form and self.a_auto_refresh.isChecked():
+            self._preview_timer.start()
+
+    def preview_source(self, fid: str) -> str | None:
+        """The generated UI module for the form as it is now (saved or not); ``None`` if it has errors."""
+        if self.project is None or fid not in self.project.forms:
+            return None
+        folder = self.project.folder
+        form = folder.forms[fid]
+        if has_errors(validate_form(form)):
+            return None
+        return generate_ui(folder.project, form, self.project.registry, source=folder.form_paths[fid]).text
+
+    def reload_preview(self) -> bool:
+        """Rebuild the preview from the current form (the form in the active tab)."""
+        if self.project is None or not self.preview_runner.is_connected:
+            return False
+        fs = self.current
+        fid = fs.form_id if fs is not None else (self.preview_form or self.project.folder.project.entry_form)
+        source = self.preview_source(fid)
+        if source is None:
+            self.show_status("The preview was not refreshed because the form has errors (see Problems)")
+            return False
+        self.preview_form = fid
+        if self.preview_problems:
+            self.preview_problems = []
+            self.update_problems()
+        return self.preview_runner.send("preview.reload", form=fid, source=source)
+
+    def stop_runners(self, wait: bool = False) -> None:
+        self._restart_timer.stop()
+        self._preview_timer.stop()
+        for runner in (self.app_runner, self.preview_runner):
+            if wait:
+                runner.kill_now()
+            else:
+                runner.stop()
+        if self.code_watcher.files():
+            self.code_watcher.removePaths(self.code_watcher.files())
+        if self.code_watcher.directories():
+            self.code_watcher.removePaths(self.code_watcher.directories())
 
     # ------------------------------------------------------------ code
 
@@ -641,6 +885,7 @@ class MainWindow(QMainWindow):
             pane.status.connect(self.show_status)
             pane.changed.connect(lambda pane=pane: self._on_code_changed(pane))
             pane.vscode_requested.connect(lambda p, line: self.open_in_vscode(Path(p), line))
+            pane.saved.connect(self._on_pane_saved)
             self.code_panes[path] = pane
             self.tabs.addTab(pane, path.name)
         self.tabs.setCurrentWidget(pane)
@@ -655,6 +900,10 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return None
         return self.open_code(self.project.folder.root / rel, line)
+
+    def _on_pane_saved(self) -> None:
+        if not self._suppress_restart:
+            self.schedule_restart()
 
     def _on_code_changed(self, pane: CodePane) -> None:
         index = self.tabs.indexOf(pane)
