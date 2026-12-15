@@ -59,8 +59,7 @@ class Recorder:
 
 
 @pytest.fixture
-def preview(project, monkeypatch, needs_tk):
-    import tkinter as tk
+def preview(project, monkeypatch, make_tk):
 
     monkeypatch.syspath_prepend(str(project / "src"))
     dev = DevRun(load_project(project), "preview", "main")
@@ -68,7 +67,7 @@ def preview(project, monkeypatch, needs_tk):
     dev.client = None
     dev.send = rec.send
     dev.reporter.send = rec.send
-    root = tk.Tk()
+    root = make_tk()
     dev.attach(root)
     yield dev, rec
     if dev.root is not None:

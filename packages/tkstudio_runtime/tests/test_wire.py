@@ -79,8 +79,8 @@ class ScrolledForm(FormBase):
 
 
 @pytest.fixture
-def tkroot(needs_tk):
-    root = tk.Tk()
+def tkroot(make_tk):
+    root = make_tk()
     root.geometry("300x240+40+40")
     yield root
     root.destroy()
@@ -231,7 +231,7 @@ def test_overlay_outlines_and_survives_a_rebuild(tkroot):
 
 
 @pytest.fixture
-def preview(project, monkeypatch, needs_tk):
+def preview(project, monkeypatch, make_tk):
     monkeypatch.syspath_prepend(str(project / "src"))
     dev = DevRun(load_project(project), "preview", "main")
     rec = Recorder()
@@ -239,7 +239,7 @@ def preview(project, monkeypatch, needs_tk):
     dev.send = rec.send
     dev.reporter.send = rec.send
     dev.preview_select.send = rec.send
-    root = tk.Tk()
+    root = make_tk()
     dev.attach(root)
     yield dev, rec
     if dev.root is not None:
