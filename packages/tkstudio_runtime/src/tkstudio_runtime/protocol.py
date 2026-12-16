@@ -40,11 +40,12 @@ MAX_LINE_BYTES = 1 << 20  # 1 MiB per message
 MESSAGE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "hello": ("r2d", ("token", "runtime_version", "pid", "mode", "form")),
     "hello.ack": ("d2r", ("protocol",)),
-    "wire.pick": ("r2d", ("uid", "widget_type", "shift")),
-    "select": ("r2d", ("uid",)),
+    "wire.pick": ("r2d", ("uid", "widget_type", "shift")),  # also "name"
+    "select": ("r2d", ("uid",)),  # also "name"
     "highlight": ("d2r", ("uid",)),
     "preview.reload": ("d2r", ("form",)),  # optional "source": generated UI module text
-    "geometry": ("r2d", ("widgets",)),
+    "geometry": ("r2d", ("widgets",)),  # also "form" and "size": [width, height] of the window
+    "geometry.request": ("d2r", ()),  # ask for a fresh geometry message
     "error": ("r2d", ("traceback", "file", "line")),  # also "message"; file/line may be null
     "window": ("r2d", ("x", "y")),  # top-level window position, so a restart reopens it there
     "log": ("r2d", ("level", "text")),

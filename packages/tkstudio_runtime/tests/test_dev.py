@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import subprocess
 import sys
@@ -21,6 +22,10 @@ from tkstudio_runtime.support.forms import FormBase
 def _reset_hook():
     yield
     FormBase._tks_dispatch_hook = None
+    FormBase._tks_build_hook = None
+    # Collect Tk objects here, in the main thread: a collection in another thread
+    # (an IPC reader) that frees a Tk interpreter aborts the process.
+    gc.collect()
 
 
 def test_position_helpers():
@@ -54,8 +59,7 @@ class Recorder:
 
 
 @pytest.fixture
-def preview(project, monkeypatch, needs_tk):
-    import tkinter as tk
+def preview(project, monkeypatch, make_tk):
 
     monkeypatch.syspath_prepend(str(project / "src"))
     dev = DevRun(load_project(project), "preview", "main")
@@ -63,7 +67,7 @@ def preview(project, monkeypatch, needs_tk):
     dev.client = None
     dev.send = rec.send
     dev.reporter.send = rec.send
-    root = tk.Tk()
+    root = make_tk()
     dev.attach(root)
     yield dev, rec
     if dev.root is not None:

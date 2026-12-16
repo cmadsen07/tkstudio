@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ class MainFormUI(FormBase):
     def __init__(self, master):
         self.master = master
         self._build_ui(master)
+        self._tks_built()
 
     def _build_ui(self, master):
         master.title("Demo")
@@ -105,6 +107,26 @@ def ui_source(pkg: str = "minidemo") -> str:
 _TK_OK: bool | None = None
 
 
+def new_tk():
+    """``tkinter.Tk()``, retried: on Windows CI a second in-process Tk sometimes fails to read its init scripts.
+
+    The failure ("Can't find a usable init.tcl ... No error") is in Tcl's
+    startup, not in TkStudio; a fresh attempt succeeds.
+    """
+    import gc
+    import tkinter
+
+    for attempt in range(4):
+        gc.collect()
+        try:
+            return tkinter.Tk()
+        except tkinter.TclError:
+            if attempt == 3:
+                raise
+            time.sleep(0.2)
+    raise AssertionError("unreachable")
+
+
 def tk_available() -> bool:
     """Whether a Tk window can be opened (tkinter installed and a display present)."""
     global _TK_OK
@@ -115,6 +137,12 @@ def tk_available() -> bool:
         except (OSError, subprocess.TimeoutExpired):
             _TK_OK = False
     return _TK_OK
+
+
+@pytest.fixture
+def make_tk(needs_tk):
+    """:func:`new_tk`, for tests that need an in-process Tk root."""
+    return new_tk
 
 
 @pytest.fixture

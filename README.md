@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M3 (runner and live preview)
+## Status: M4 (wire mode)
 
 | Area | State |
 | --- | --- |
@@ -22,7 +22,10 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Live preview (F7): the current form in a real tkinter window, rebuilt on save and 0.5 s after each edit | done |
 | Run (F5) in a separate process, Output panel with clickable `file:line` links, runtime errors in Problems | done |
 | Auto-restart of a running app when files are saved (in TkStudio or another editor); Stop (Shift+F5) | done |
-| Wire mode (M4); export (M5) | next |
+| Wire mode (F6): Ctrl+click a widget in the running app to create or open its handler without clicking it; Ctrl+Shift+click picks the event | done |
+| Two-way selection: click in the preview selects in the designer, the designer's selection is outlined in the preview | done |
+| Compare with preview (Ctrl+Shift+P): canvas layout against the real tk geometry, widget by widget | done |
+| Imports and export (M5) | next |
 
 ## Layout
 
@@ -88,7 +91,18 @@ Handlers get `on_<widget>_<event>` names. Command and variable-trace handlers ta
 - **F5** saves and runs the app from its entry form in a separate process, using `.tkstudio/venv` if the project has one and TkStudio's own Python otherwise. Press F5 again to restart, **Shift+F5** to stop.
 - Saving restarts a running app, including saves made in VS Code. The window reopens where you left it.
 - stdout and stderr appear in the Output panel. Click a traceback line to open that file and line. Uncaught exceptions also appear in Problems, pointing at the innermost line in your project.
+- Clicking a widget in the preview selects it in the designer, and the designer's selection is outlined in blue in the preview.
+- **Run › Compare with preview** (Ctrl+Shift+P) lays the form out with the mock engine at the preview window's size and lists every widget whose position or size differs from what tk really did; red dashed boxes on the canvas show where tk put them.
 - The runtime also runs without the designer: `python -m tkstudio_runtime.run --project demo --form main --mode run` (or `--mode preview`).
+
+### Wire mode
+
+- **F6** saves and runs the app in wire mode. It behaves normally until you hold **Ctrl**: the widget under the pointer gets an orange outline, and **Ctrl+click** opens its default-event handler in the designer instead of clicking it (a Button's command does not run). With no handler yet, TkStudio binds `on_<name>_<event>`, saves the form, adds the stub and opens it.
+- **Ctrl+Shift+click** opens an event chooser listing the widget's events, bound or not. Widgets without a default event (frames, notebook pages) open the chooser on a plain Ctrl+click.
+- A click on a scrollbar or other inner part counts as its widget; a click on empty form space wires the form's `opened` event.
+- Save (in the designer, the code editor or VS Code) and the app restarts, still in wire mode. **F6** again goes back to run mode; **F5** always runs without wiring.
+- **Run › Wire with Alt+click** switches the modifier if your app needs Ctrl+click itself.
+- Menu entries can't be wired by clicking yet; use **Form › Edit menubar…**.
 
 ### Designer basics
 
@@ -100,6 +114,10 @@ Handlers get `on_<widget>_<event>` names. Command and variable-trace handlers ta
 - Double-click a widget to bind its default event (``on_<name>_<event>``), add the handler stub and open it in the code editor. The → buttons in the Events tab do the same for any event; their menu offers the built-in editor or VS Code.
 - F12 opens the current form's logic file, Shift+F12 opens it in VS Code. The default editor is a project setting (Form properties, or `editor.mode` in the `.tkproj`).
 - F2 renames in the object tree; drag items there to re-parent or reorder.
+
+## Manual tests
+
+[docs/manual-tests/checklist.md](docs/manual-tests/checklist.md) is the hands-on script run on Windows before each milestone merges: setup, then actions with expected results for every milestone so far.
 
 ## Conventions
 

@@ -43,9 +43,11 @@ class RunConfig:
 
     root: Path
     form: str
-    mode: str  # "preview" or "run" (wire arrives in M4)
+    mode: str  # "preview", "run" or "wire"
     python: Path | None = None
     position: tuple[int, int] | None = None
+    #: Key held while clicking in wire mode: "Control" or "Alt".
+    wire_modifier: str = "Control"
 
 
 def _venv_python(venv: Path) -> Path:
@@ -84,6 +86,8 @@ def build_command(config: RunConfig) -> list[str]:
     ]
     if config.position is not None:
         cmd += ["--position", f"{config.position[0]},{config.position[1]}"]
+    if config.mode == "wire" and config.wire_modifier != "Control":
+        cmd += ["--wire-modifier", config.wire_modifier]
     return cmd
 
 

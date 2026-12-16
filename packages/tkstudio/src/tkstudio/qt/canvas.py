@@ -104,6 +104,8 @@ class FormView(QGraphicsView):
         self._press: QPointF | None = None
         self._press_uid: str | None = None
         self._span_preview: Rect | None = None
+        #: Where the real tk preview put widgets that differ from the mock (Compare with preview).
+        self.geometry_overlay: dict[str, Rect] = {}
         self.setScene(QGraphicsScene(self))
         self.item = FormItem(self)
         self.scene().addItem(self.item)
@@ -128,7 +130,12 @@ class FormView(QGraphicsView):
             return self.preview_size
         return (float(self.form.meta.size[0]), float(self.form.meta.size[1]))
 
+    def set_geometry_overlay(self, rects: dict[str, Rect]) -> None:
+        self.geometry_overlay = dict(rects)
+        self.item.update()
+
     def relayout(self) -> None:
+        self.geometry_overlay = {}  # the comparison is stale once the form changes
         w, h = self.client_size()
         self.engine.registry = self.session.registry
         self.layout_ = self.engine.layout(self.form, w, h, self.session.active_pages)
@@ -226,6 +233,7 @@ class FormView(QGraphicsView):
         p.restore()
         self._paint_headers(p)
         self._paint_selection(p)
+        self._paint_geometry_overlay(p)
         self._paint_indicator(p)
         p.setPen(QPen(QColor("#d0d0d0")))
         p.setBrush(QColor("#5a6270"))
@@ -292,6 +300,21 @@ class FormView(QGraphicsView):
             p.setPen(QColor("#ffffff") if weight else QColor("#1a3f73"))
             label = f"{i}" + (f"·{weight}" if weight else "")
             p.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), label)
+
+    def _paint_geometry_overlay(self, p: QPainter) -> None:
+        if not self.geometry_overlay:
+            return
+        small = QFont(self.font_)
+        small.setPointSizeF(max(self.font_.pointSizeF() - 2, 6))
+        p.setFont(small)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for uid, rect in self.geometry_overlay.items():
+            r = to_qrect(rect)
+            p.setPen(QPen(QColor("#d93025"), 1.5, Qt.PenStyle.DashLine))
+            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+            name = self.form.find(uid).name if self.form.contains(uid) else uid
+            p.setPen(QColor("#d93025"))
+            p.drawText(QPointF(r.left() + 2, r.bottom() - 2), f"tk: {name}")
 
     def _paint_selection(self, p: QPainter) -> None:
         sel = self.session.selection

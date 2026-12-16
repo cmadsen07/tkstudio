@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPointF, QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -32,13 +32,22 @@ from ..codegen import RenamePlan, ensure_support, generate_ui
 from ..codegen.naming import logic_path
 from ..codegen.project import FileIO
 from ..design import ops
-from ..design.layout import DropTarget
-from ..model.commands import SetFormMeta, SetMenubar
+from ..design.geometry import compare_geometry, parse_geometry
+from ..design.layout import DropTarget, LayoutEngine
+from ..model.commands import SetEventHandler, SetFormMeta, SetMenubar
 from ..model.errors import ModelError
 from ..model.form import WidgetNode
 from ..model.io import atomic_write_text
 from ..model.validation import Problem, has_errors, validate_form
-from ..runner import RunConfig, runtime_problem
+from ..runner import (
+    RunConfig,
+    WireTarget,
+    default_wire_event,
+    event_choices,
+    find_widget,
+    runtime_problem,
+    wire_target,
+)
 from .canvas import FormView
 from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
@@ -50,6 +59,7 @@ from .problems import ProblemsPanel
 from .property_panel import PropertyPanel
 from .runner import RunnerController
 from .session import FormSession, ProjectSession
+from .wire_dialogs import EventChooserDialog, GeometryReportDialog
 
 __all__ = ["CLIPBOARD_MIME", "MainWindow"]
 
@@ -58,6 +68,7 @@ MAX_RECENT = 8
 PREVIEW_DELAY_MS = 500
 RESTART_DELAY_MS = 300
 OWN_WRITE_GRACE_S = 1.5
+WIRE_MODIFIERS = {"Control": "Ctrl", "Alt": "Alt"}
 
 
 class MainWindow(QMainWindow):
@@ -120,10 +131,16 @@ class MainWindow(QMainWindow):
             runner.output.connect(self.output.append_text)
             runner.error_reported.connect(lambda msg, runner=runner: self._on_runtime_error(runner, msg))
             runner.state_changed.connect(lambda _s: self._sync_actions())
-            runner.message.connect(self._on_runtime_message)
+            runner.message.connect(lambda msg, runner=runner: self._on_runtime_message(runner, msg))
         self.preview_runner.connected.connect(self.reload_preview)
         self.preview_runner.finished.connect(self._on_preview_finished)
         self.preview_form: str | None = None
+        #: The last ``geometry`` message from the preview, and whether Compare with preview waits for one.
+        self.preview_geometry: dict | None = None
+        self._geometry_pending = False
+        self.geometry_dialog: GeometryReportDialog | None = None
+        #: Called by a Ctrl+Shift+click pick to choose the event; returns it or None (tests replace it).
+        self.choose_event = self._choose_event_dialog
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(PREVIEW_DELAY_MS)
@@ -219,8 +236,28 @@ class MainWindow(QMainWindow):
         self.a_auto_refresh.setStatusTip("Rebuild the preview 0.5 s after each change, without saving")
         self.a_auto_refresh.toggled.connect(lambda on: self.settings.setValue("preview_auto_refresh", on))
         self.a_clear_output = self._act("Clear output", self.output.clear)
+        self.a_wire = QAction("&Wire mode", self)
+        self.a_wire.setCheckable(True)
+        self.a_wire.setShortcut(QKeySequence("F6"))
+        self.a_wire.toggled.connect(self.set_wire)
+        self.wire_modifier_group = QActionGroup(self)
+        self.wire_modifier_actions: dict[str, QAction] = {}
+        current_mod = self.wire_modifier()
+        for key, label in WIRE_MODIFIERS.items():
+            act = QAction(f"Wire with {label}+click", self)
+            act.setCheckable(True)
+            act.setChecked(key == current_mod)
+            act.toggled.connect(lambda on, key=key: on and self.set_wire_modifier(key))
+            self.wire_modifier_group.addAction(act)
+            self.wire_modifier_actions[key] = act
+        self._update_wire_tip()
+        self.a_compare = self._act(
+            "&Compare with preview",
+            self.compare_with_preview,
+            "Ctrl+Shift+P",
+            "Compare the canvas layout with the real tkinter preview, widget by widget",
+        )
         later = {
-            "wire": ("Wire mode", "F6", "M4"),
             "export": ("Export…", "Ctrl+E", "M5"),
         }
         self.later_actions: dict[str, QAction] = {}
@@ -271,9 +308,10 @@ class MainWindow(QMainWindow):
         for dock in self.findChildren(QDockWidget):
             v.addAction(dock.toggleViewAction())
         r = mb.addMenu("&Run")
-        r.addActions([self.a_run, self.a_stop])
+        r.addActions([self.a_run, self.a_wire, self.a_stop])
+        r.addActions(list(self.wire_modifier_actions.values()))
         r.addSeparator()
-        r.addActions([self.a_preview, self.a_auto_refresh])
+        r.addActions([self.a_preview, self.a_auto_refresh, self.a_compare])
         r.addSeparator()
         r.addAction(self.a_clear_output)
         r.addSeparator()
@@ -288,7 +326,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.a_undo, self.a_redo])
         tb.addSeparator()
-        tb.addActions([self.a_run, self.a_stop, self.a_preview])
+        tb.addActions([self.a_run, self.a_wire, self.a_stop, self.a_preview])
         tb.addActions(list(self.later_actions.values()))
         self.target = QComboBox()
         self.target.addItems(["Windows", "Linux"])
@@ -326,6 +364,7 @@ class MainWindow(QMainWindow):
             fs.changed.connect(lambda fid=fid: self._form_changed(fid))
             fs.changed.connect(self._sync_actions)
             fs.selection_changed.connect(self._sync_actions)
+            fs.selection_changed.connect(lambda fid=fid: self._send_highlight(fid))
             fs.bridge.changed.connect(self._sync_actions)
             fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
             self.views[fid] = view
@@ -523,7 +562,14 @@ class MainWindow(QMainWindow):
         self.a_run.setEnabled(self.project is not None)
         self.a_run.setText("&Restart" if self.app_runner.is_active else "&Run")
         self.a_stop.setEnabled(self.app_runner.is_active)
+        self.a_wire.setEnabled(self.project is not None)
+        wiring = self.app_mode() == "wire"
+        if self.a_wire.isChecked() != wiring:
+            self.a_wire.blockSignals(True)
+            self.a_wire.setChecked(wiring)
+            self.a_wire.blockSignals(False)
         self.a_preview.setEnabled(self.project is not None)
+        self.a_compare.setEnabled(self.project is not None)
         self._update_status()
 
     def _update_title(self) -> None:
@@ -688,17 +734,22 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About TkStudio",
-            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M3: runner and live preview.",
+            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M4: wire mode.",
         )
 
     # ------------------------------------------------------------ dev runs
 
     def _run_config(self, form: str, mode: str) -> RunConfig:
         assert self.project is not None
-        return RunConfig(self.project.folder.root, form, mode)
+        return RunConfig(self.project.folder.root, form, mode, wire_modifier=self.wire_modifier())
 
-    def run_app(self) -> bool:
-        """F5: save, then start the app from its entry form (or restart it)."""
+    def app_mode(self) -> str | None:
+        """``"run"`` or ``"wire"`` while the app runs (or is restarting), else ``None``."""
+        config = self.app_runner.config
+        return config.mode if self.app_runner.is_active and config is not None else None
+
+    def run_app(self, mode: str = "run") -> bool:
+        """F5: save, then start the app from its entry form (or restart it). F6 does the same in wire mode."""
         if self.project is None:
             return False
         self._restart_timer.stop()
@@ -708,10 +759,15 @@ class MainWindow(QMainWindow):
         self.runtime_problems = []
         self.update_problems()
         self.output.root = self.project.folder.root
-        config = self._run_config(self.project.folder.project.entry_form, "run")
+        config = self._run_config(self.project.folder.project.entry_form, mode)
         self.app_runner.restart(config)
         self._watch_code()
         self._sync_actions()
+        if mode == "wire":
+            key = WIRE_MODIFIERS[self.wire_modifier()]
+            self.show_status(
+                f"Wire mode: {key}+click a widget in the app to open its handler, {key}+Shift+click to pick the event"
+            )
         return True
 
     def stop_app(self) -> None:
@@ -754,9 +810,189 @@ class MainWindow(QMainWindow):
         if time.monotonic() - self._own_write_at > OWN_WRITE_GRACE_S:
             self.schedule_restart()
 
-    def _on_runtime_message(self, msg: dict) -> None:
-        if msg["type"] == "log":
+    def _on_runtime_message(self, runner: RunnerController, msg: dict) -> None:
+        kind = msg["type"]
+        if kind == "log":
             self.output.append_text(f"{msg['text']}\n", "info")
+        elif kind == "wire.pick" and runner is self.app_runner:
+            self.handle_wire_pick(msg)
+        elif kind == "select" and runner is self.preview_runner:
+            self.handle_preview_select(msg)
+        elif kind == "geometry" and runner is self.preview_runner:
+            self.preview_geometry = msg
+            if self._geometry_pending and msg.get("form") == self.preview_form:
+                self._geometry_pending = False
+                self.show_geometry_report(msg)
+
+    # ------------------------------------------------------------ wire mode
+
+    def wire_modifier(self) -> str:
+        value = str(self.settings.value("wire_modifier", "Control"))
+        return value if value in WIRE_MODIFIERS else "Control"
+
+    def set_wire_modifier(self, key: str) -> None:
+        if key not in WIRE_MODIFIERS or key == self.wire_modifier():
+            return
+        self.settings.setValue("wire_modifier", key)
+        self.wire_modifier_actions[key].setChecked(True)
+        self._update_wire_tip()
+        if self.app_mode() == "wire":
+            self.app_runner.restart(dataclasses.replace(self.app_runner.config, wire_modifier=key))
+
+    def _update_wire_tip(self) -> None:
+        key = WIRE_MODIFIERS[self.wire_modifier()]
+        tip = (
+            f"Save, then run the app in wire mode: {key}+click a widget to open its handler "
+            f"without clicking it ({key}+Shift+click picks the event). F6 again leaves wire mode."
+        )
+        self.a_wire.setToolTip(tip)
+        self.a_wire.setStatusTip(tip)
+
+    def set_wire(self, on: bool) -> None:
+        """F6: run (or restart) the app in wire mode; off restarts a wired app in run mode."""
+        if self.project is None:
+            self._sync_actions()
+            return
+        if on:
+            if self.app_mode() != "wire" and not self.run_app("wire"):
+                self._sync_actions()
+        elif self.app_mode() == "wire":
+            self.run_app("run")
+
+    def bring_to_front(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def handle_wire_pick(self, msg: dict) -> WireTarget | None:
+        """The app reported a Ctrl+click: open (creating if needed) the widget's handler."""
+        if self.project is None:
+            return None
+        uid = msg.get("uid")
+        found = find_widget(self.project.folder.forms, uid) if isinstance(uid, str) else None
+        if found is None:
+            self.bring_to_front()
+            self.show_status("That widget is no longer in the project; save (Ctrl+S) to restart the app")
+            return None
+        fid, node = found
+        fs = self.project.forms[fid]
+        self.bring_to_front()
+        self.tabs.setCurrentWidget(self.views[fid])
+        fs.select(node.uid)
+        event = None if msg.get("shift") else default_wire_event(fs.form, fs.registry, node)
+        if event is None:
+            event = self.choose_event(fs, node)
+            if event is None:
+                return None
+        return self.wire_to(fid, node.uid, event)
+
+    def _choose_event_dialog(self, fs: FormSession, node: WidgetNode) -> str | None:
+        dialog = EventChooserDialog(node.name, event_choices(fs.form, fs.registry, node), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.chosen_event()
+
+    def wire_to(self, fid: str, uid: str, event: str) -> WireTarget | None:
+        """Bind ``event`` to its handler if it has none (and save), then open the handler."""
+        assert self.project is not None
+        fs = self.project.forms[fid]
+        node = fs.form.find(uid)
+        target = wire_target(fid, fs.form, node, event)
+        if target.new:
+            if not fs.push(SetEventHandler(fs.form, uid, event, target.handler)):
+                return None
+            # Map it in the form file now; the save also adds the stub. The app restarts on your next save.
+            self.save(restart=False)
+        fs.events_requested.emit(uid)
+        self.open_handler(fid, target.handler)
+        verb = "Created" if target.new else "Opened"
+        self.show_status(f"{verb} {target.handler} ({node.name} {event}); save to restart the app")
+        return target
+
+    # ------------------------------------------------------------ two-way selection and geometry
+
+    def handle_preview_select(self, msg: dict) -> None:
+        """A click in the preview selects that widget here."""
+        if self.project is None or self.preview_form not in self.project.forms:
+            return
+        uid = msg.get("uid")
+        fs = self.project.forms[self.preview_form]
+        if not isinstance(uid, str) or not fs.form.contains(uid):
+            return
+        if self.current is not fs:
+            self.tabs.setCurrentWidget(self.views[fs.form_id])
+        fs.select(uid)
+
+    def _send_highlight(self, fid: str | None = None) -> None:
+        """Outline the current selection in the preview."""
+        if self.project is None or not self.preview_runner.is_connected or self.preview_form is None:
+            return
+        if fid is not None and fid != self.preview_form:
+            return
+        fs = self.project.forms.get(self.preview_form)
+        uid = fs.primary if fs is not None else None
+        self.preview_runner.send("highlight", uid=uid)
+
+    def compare_with_preview(self) -> None:
+        """Compare the canvas with the real preview (opening the preview first if needed)."""
+        if self.project is None:
+            return
+        self._geometry_pending = True
+        if not self.preview_runner.is_active:
+            self.set_preview(True)  # its first build sends geometry
+            self.show_status("Opening the preview to compare…")
+            return
+        fs = self.current
+        if fs is not None and fs.form_id != self.preview_form:
+            self.reload_preview()  # the rebuilt preview sends geometry
+            return
+        if not self.preview_runner.send("geometry.request"):
+            self.show_status("Waiting for the preview to start…")
+
+    def show_geometry_report(self, msg: dict) -> GeometryReportDialog | None:
+        if self.project is None:
+            return None
+        fid = msg.get("form")
+        if fid not in self.project.forms:
+            return None
+        fs = self.project.forms[fid]
+        view = self.views[fid]
+        size = msg.get("size")
+        if isinstance(size, list) and len(size) == 2 and all(isinstance(v, int) for v in size):
+            w, h = size
+        else:
+            w, h = fs.form.meta.size
+        engine = LayoutEngine(fs.registry, view.metrics, design=False)
+        mock = engine.layout(fs.form, w, h)
+        real = parse_geometry(msg.get("widgets"))
+        diffs = compare_geometry(fs.form, mock, real)
+        if self.geometry_dialog is None:
+            self.geometry_dialog = GeometryReportDialog(self)
+            self.geometry_dialog.widget_activated.connect(self._select_from_report)
+            self.geometry_dialog.outline_toggled.connect(lambda _on: self._apply_geometry_overlay())
+        self._geometry_fid = fid
+        self.geometry_dialog.set_report(f"{fs.form.meta.class_name} ({fid})", (w, h), diffs)
+        self._apply_geometry_overlay()
+        self.geometry_dialog.show()
+        self.geometry_dialog.raise_()
+        self.show_status(self.geometry_dialog.summary.text().split(": ", 1)[-1])
+        return self.geometry_dialog
+
+    def _apply_geometry_overlay(self) -> None:
+        dialog = self.geometry_dialog
+        fid = getattr(self, "_geometry_fid", None)
+        if dialog is None or fid not in self.views:
+            return
+        rects = {d.uid: d.real for d in dialog.diffs if not d.ok and d.real is not None}
+        self.views[fid].set_geometry_overlay(rects if dialog.outline.isChecked() else {})
+
+    def _select_from_report(self, uid: str) -> None:
+        fid = getattr(self, "_geometry_fid", None)
+        if self.project is None or fid not in self.project.forms:
+            return
+        self.tabs.setCurrentWidget(self.views[fid])
+        self.project.forms[fid].select(uid)
 
     def _on_runtime_error(self, runner: RunnerController, msg: dict) -> None:
         problem = runtime_problem(msg)
@@ -836,7 +1072,9 @@ class MainWindow(QMainWindow):
         if self.preview_problems:
             self.preview_problems = []
             self.update_problems()
-        return self.preview_runner.send("preview.reload", form=fid, source=source)
+        sent = self.preview_runner.send("preview.reload", form=fid, source=source)
+        self._send_highlight()
+        return sent
 
     def stop_runners(self, wait: bool = False) -> None:
         self._restart_timer.stop()
@@ -864,6 +1102,8 @@ class MainWindow(QMainWindow):
         if pane is not None:
             pane.replace_text(text)
         else:
+            # Our own write (a new stub): not a reason to restart the running app.
+            self._own_write_at = time.monotonic()
             atomic_write_text(Path(path), text)
 
     def _form_of_logic(self, path: Path) -> str | None:

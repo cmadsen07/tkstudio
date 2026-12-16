@@ -1,7 +1,7 @@
 """``python -m tkstudio_runtime.run``: launched by the designer's runner.
 
     python -m tkstudio_runtime.run --project <folder or .tkproj> --form <id> --mode preview|run|wire
-                                   [--position X,Y]
+                                   [--position X,Y] [--wire-modifier Control|Alt]
 
 The designer passes ``TKSTUDIO_PORT`` and ``TKSTUDIO_TOKEN`` so the process
 connects back over IPC. Without them it runs standalone: the preview builds
@@ -30,6 +30,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--form", required=True, help="form id to open")
     parser.add_argument("--mode", required=True, choices=MODES)
     parser.add_argument("--position", help="X,Y of the window, restored from the last run")
+    parser.add_argument(
+        "--wire-modifier",
+        default="Control",
+        choices=("Control", "Alt"),
+        help="key held while clicking a widget in wire mode (default Control)",
+    )
     return parser
 
 
@@ -38,10 +44,6 @@ def main(argv: list[str] | None = None) -> int:
     if not args.project.exists():
         print(f"error: {args.project} does not exist", file=sys.stderr)
         return 2
-    if args.mode == "wire":
-        print("tkstudio_runtime: wire mode arrives in milestone M4", file=sys.stderr)
-        return 3
-
     from .project import ProjectLoadError, load_project
 
     try:
@@ -74,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ[ENV_PROJECT_ROOT] = str(info.root)
 
     client = IpcClient.from_env(args.mode, args.form)
-    dev = DevRun(info, args.mode, args.form, client, parse_position(args.position))
+    dev = DevRun(info, args.mode, args.form, client, parse_position(args.position), wire_modifier=args.wire_modifier)
     try:
         return dev.run_preview() if args.mode == "preview" else dev.run_app()
     finally:

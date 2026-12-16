@@ -20,7 +20,9 @@ class FormBase:
 
     ``_tks_handlers`` maps ``(widget name or menu uid, event)`` to the handler
     method name; the generated subclass fills it in. The dev runtime may set
-    ``FormBase._tks_dispatch_hook`` to run event-sheet rows before the handler.
+    ``FormBase._tks_dispatch_hook`` to run event-sheet rows before the handler,
+    and ``FormBase._tks_build_hook`` to see each form once its widgets exist
+    (wire mode and the preview use it to map widgets back to their uids).
     """
 
     #: Name of the form's root container; form events are keyed by it.
@@ -28,6 +30,7 @@ class FormBase:
     _tks_uids: ClassVar[dict[str, str]] = {}
     _tks_handlers: ClassVar[dict[tuple[str, str], str]] = {}
     _tks_dispatch_hook: ClassVar[Callable[..., Any] | None] = None
+    _tks_build_hook: ClassVar[Callable[[Any], None] | None] = None
 
     def _tks_dispatch(self, name: str, event: str) -> Callable[..., Any]:
         """A callable for a tk ``command=``, ``bind`` or trace that calls the handler."""
@@ -48,6 +51,12 @@ class FormBase:
             return method(*args)
 
         return call
+
+    def _tks_built(self) -> None:
+        """Called by the generated ``__init__`` after ``_build_ui``; a no-op outside TkStudio's dev runs."""
+        hook = FormBase._tks_build_hook
+        if hook is not None:
+            hook(self)
 
     def _tks_close(self) -> None:
         """WM_DELETE_WINDOW: a ``closing`` handler that returns ``False`` keeps the window open."""
