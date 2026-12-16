@@ -45,3 +45,33 @@ jobs:
       - name: Test designer (Windows)
         if: runner.os == 'Windows'
         run: python -m pytest packages/tkstudio
+
+  # M5 "done when": a demo app exports with PyInstaller and passes the smoke test on both OSes.
+  export:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      TKSTUDIO_EXPORT_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e packages/tkstudio_runtime -e "packages/tkstudio[dev]"
+      - name: Export and smoke test (Linux, under Xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest packages/tkstudio/tests/test_export.py -k real_export -v
+      - name: Export and smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pytest packages/tkstudio/tests/test_export.py -k real_export -v
