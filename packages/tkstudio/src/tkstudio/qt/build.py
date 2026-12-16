@@ -12,7 +12,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QDialog, QDockWidget, QInputDialog, QMessageBox
 
@@ -101,6 +101,8 @@ class BuildMixin:
         if isinstance(dock, QDockWidget):
             dock.show()
             dock.raise_()
+            if dock.height() < 260:
+                self.resizeDocks([dock], [300], Qt.Orientation.Vertical)  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ project lifecycle
 
