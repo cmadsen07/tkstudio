@@ -500,11 +500,16 @@ class PropertyPanel(QWidget):
             for pd in props:
                 if pd.name == "page":
                     continue
-                variables = (
-                    [v.name for v in s.form.variables if not pd.var_types or v.type in pd.var_types]
-                    if pd.type == "variable"
-                    else None
-                )
+                variables = None
+                if pd.type == "variable":
+                    own = {v.name for v in s.form.variables}
+                    variables = [
+                        v.name for v in s.form.variables if v.tk and (not pd.var_types or v.type in pd.var_types)
+                    ] + [
+                        v.name
+                        for v in s.project.folder.project.app_variables
+                        if v.tk and v.name not in own and (not pd.var_types or v.type in pd.var_types)
+                    ]
                 editor = editor_for(pd, variables=variables, root=root)
                 if isinstance(editor, VariableEditor):
                     editor.new_requested.connect(lambda pd=pd: self._new_variable(node, pd))

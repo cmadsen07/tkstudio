@@ -8,6 +8,7 @@ message instead of an ``AttributeError`` at build time.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable
 from typing import Any, ClassVar
@@ -25,6 +26,8 @@ class FormBase:
     (wire mode and the preview use it to map widgets back to their uids).
     """
 
+    #: The form's id (``main`` for ``forms/main.form.json``).
+    _tks_form: ClassVar[str] = ""
     #: Name of the form's root container; form events are keyed by it.
     _tks_root: ClassVar[str] = ""
     _tks_uids: ClassVar[dict[str, str]] = {}
@@ -58,6 +61,29 @@ class FormBase:
         if hook is not None:
             hook(self)
 
+    def _tks_trace(self, var: Any, callback: Callable[[], Any]) -> str:
+        """Call ``callback()`` whenever ``var`` is written.
+
+        The trace is removed when the form's window is destroyed, so a closed
+        ``Toplevel`` form stops reacting to app variables it shared.
+        """
+        name = var.trace_add("write", lambda *_args: callback())
+        traces = self.__dict__.get("_tks_traces")
+        if traces is None:
+            traces = self.__dict__["_tks_traces"] = []
+            master = self.master
+
+            def untrace(event: Any) -> None:
+                if event.widget is master:
+                    for v, n in traces:
+                        with contextlib.suppress(Exception):  # the interpreter may already be gone
+                            v.trace_remove("write", n)
+                    traces.clear()
+
+            master.bind("<Destroy>", untrace, add="+")
+        traces.append((var, name))
+        return name
+
     def _tks_close(self) -> None:
         """WM_DELETE_WINDOW: a ``closing`` handler that returns ``False`` keeps the window open."""
         if self._tks_dispatch(self._tks_root, "closing")() is False:
@@ -68,3 +94,29 @@ class FormBase:
         """With ``TKSTUDIO_SMOKE`` set, quit 2 s after start (export smoke test)."""
         if os.environ.get(ENV_SMOKE):
             self.master.after(2000, self.master.quit)
+
+
+class AppStateBase:
+    """Base of the generated ``AppState``: app variables shared by every form.
+
+    One instance exists per Tk interpreter. Forms get it as ``self.app``, and
+    tk-backed app variables are created on the root ``Tk`` so every
+    ``Toplevel`` form shares them.
+    """
+
+    def __init__(self, master: Any) -> None:
+        self.master = master
+        self._build(master)
+
+    def _build(self, master: Any) -> None:
+        """Create the app variables; the generated subclass fills it in."""
+
+    @classmethod
+    def of(cls, master: Any) -> AppStateBase:
+        """The app state of ``master``'s Tk interpreter, created on first use."""
+        root = master._root()
+        state = getattr(root, "_tks_app_state", None)
+        if not isinstance(state, cls):
+            state = cls(root)
+            root._tks_app_state = state
+        return state

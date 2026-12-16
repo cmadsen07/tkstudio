@@ -30,6 +30,7 @@ from .client import IpcClient
 from .errors import ErrorReporter
 from .project import ProjectInfo
 from .trace import ImportTracer
+from .varwatch import VarWatch
 from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode, shown
 
 __all__ = ["DevRun", "find_form_class", "parse_position"]
@@ -111,6 +112,8 @@ class DevRun:
         self.preview_select = PreviewSelect(self.index, self.send) if mode == "preview" else None
         #: Run and wire modes report modules the app loads (import tracking).
         self.tracer = ImportTracer(ignore=(info.package, "tkstudio_runtime")) if mode != "preview" else None
+        #: Run and wire modes report variable values (Variables panel).
+        self.varwatch = VarWatch(self.send) if mode != "preview" and client is not None else None
 
     # ------------------------------------------------------------ messaging
 
@@ -149,6 +152,8 @@ class DevRun:
         if self._tick % POSITION_EVERY == 0:
             self._report_position()
             self.highlight.refresh()
+            if self.varwatch is not None:
+                self.varwatch.poll()
             self.report_imports()
         if self.root is not None:
             root.after(PUMP_MS, self._pump)
@@ -191,6 +196,8 @@ class DevRun:
     def on_form_built(self, form: Any) -> None:
         """``FormBase._tks_built`` hook: index the form's widgets and add the mode's bindtags."""
         self.index.add_form(form)
+        if self.varwatch is not None:
+            self.varwatch.add_form(form)
         master = getattr(form, "master", None)
         if not isinstance(master, tk.Misc):
             return
@@ -221,6 +228,8 @@ class DevRun:
         # Drop every reference to the window's widgets, so nothing keeps the Tk
         # interpreter alive until a garbage collection in some other thread.
         self.index.clear()
+        if self.varwatch is not None:
+            self.varwatch.clear()
         self.highlight.forget()
         if self.wire is not None:
             self.wire.hover.forget()

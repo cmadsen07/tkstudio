@@ -18,11 +18,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .form import EventBinding, Form, GridCell, TrackDef, Variable, WidgetNode
+from .form import TK_VARIABLE_TYPES, EventBinding, Form, GridCell, TrackDef, Variable, WidgetNode
 from .menu import MenuItem
+from .project import Project
 from .validation import is_identifier
 
 __all__ = [
+    "VARIABLE_PROPS",
     "AddVariable",
     "AddWidget",
     "Command",
@@ -40,6 +42,8 @@ __all__ = [
     "SetMenubar",
     "SetProperty",
     "SetTrack",
+    "SetVarHandler",
+    "SetVariable",
     "UndoStack",
 ]
 
@@ -462,42 +466,163 @@ class SetEventHandler(Command):
 # ------------------------------------------------------------------ variables
 
 
+#: Widget properties that name a variable. Renaming a variable rewrites them.
+VARIABLE_PROPS = ("textvariable", "variable", "listvariable")
+
+
+def _var_list(form: Form, project: Project | None) -> list[Variable]:
+    """The list a variable command edits: the form's, or the project's app variables."""
+    return project.app_variables if project is not None else form.variables
+
+
 class AddVariable(Command):
-    def __init__(self, form: Form, variable: Variable, index: int | None = None) -> None:
+    """Declare a variable on ``form``, or an app variable when ``project`` is given."""
+
+    def __init__(self, form: Form, variable: Variable, index: int | None = None, *, project: Project | None = None):
         self.form = form
+        self.project = project
         self.variable = variable
         self.index = index
         self.text = f"Add variable {variable.name}"
 
     def redo(self) -> None:
+        variables = _var_list(self.form, self.project)
         if not is_identifier(self.variable.name):
             raise CommandError(f"{self.variable.name!r} is not a valid identifier")
-        if any(v.name == self.variable.name for v in self.form.variables):
+        if any(v.name == self.variable.name for v in variables):
             raise CommandError(f"variable {self.variable.name!r} already exists")
-        index = len(self.form.variables) if self.index is None else self.index
-        self.form.variables.insert(index, self.variable)
+        index = len(variables) if self.index is None else self.index
+        variables.insert(index, self.variable)
         self.index = index
 
     def undo(self) -> None:
-        self.form.variables.remove(self.variable)
+        _var_list(self.form, self.project).remove(self.variable)
 
 
 class RemoveVariable(Command):
-    def __init__(self, form: Form, name: str) -> None:
+    """Delete a variable. Bindings to it are left for validation to report."""
+
+    def __init__(self, form: Form, name: str, *, project: Project | None = None) -> None:
         self.form = form
+        self.project = project
         self.name = name
         self.index = -1
         self.variable: Variable | None = None
         self.text = f"Delete variable {name}"
 
     def redo(self) -> None:
-        self.variable = self.form.variable(self.name)
-        self.index = self.form.variables.index(self.variable)
-        self.form.variables.pop(self.index)
+        variables = _var_list(self.form, self.project)
+        found = [v for v in variables if v.name == self.name]
+        if not found:
+            raise CommandError(f"no variable {self.name!r}")
+        self.variable = found[0]
+        self.index = variables.index(self.variable)
+        variables.pop(self.index)
 
     def undo(self) -> None:
         assert self.variable is not None
-        self.form.variables.insert(self.index, self.variable)
+        _var_list(self.form, self.project).insert(self.index, self.variable)
+
+
+class SetVariable(Command):
+    """Replace a variable's declaration (type, default, tk flag, name).
+
+    A rename rewrites the references to it: bound widget properties, menu
+    entries and ``var_events`` in ``form`` (form scope) or in every form of
+    ``forms`` (app scope, where a form variable of the same name does not shadow it).
+    """
+
+    def __init__(
+        self,
+        form: Form,
+        name: str,
+        new: Variable,
+        *,
+        project: Project | None = None,
+        forms: list[Form] | None = None,
+    ) -> None:
+        self.form = form
+        self.project = project
+        self.name = name
+        self.new = copy.deepcopy(new)
+        self.forms = forms if forms is not None else [form]
+        self.before: list[tuple[Form, dict[str, Any]]] = []
+        self.old: Variable | None = None
+        self.index = -1
+        self.text = f"Edit variable {name}"
+
+    def _targets(self) -> list[Form]:
+        if self.project is None:
+            return [self.form]
+        return [f for f in self.forms if not any(v.name == self.name for v in f.variables)]
+
+    def redo(self) -> None:
+        variables = _var_list(self.form, self.project)
+        found = [v for v in variables if v.name == self.name]
+        if not found:
+            raise CommandError(f"no variable {self.name!r}")
+        new_name = self.new.name
+        if not is_identifier(new_name):
+            raise CommandError(f"{new_name!r} is not a valid identifier")
+        if new_name != self.name and any(v.name == new_name for v in variables):
+            raise CommandError(f"variable {new_name!r} already exists")
+        if self.new.tk and self.new.type not in TK_VARIABLE_TYPES:
+            raise CommandError(f"{self.new.type} variables cannot be tk Variables")
+        self.old = found[0]
+        self.index = variables.index(self.old)
+        self.before = []
+        if new_name != self.name:
+            for form in self._targets():
+                self.before.append((form, form.to_dict()))
+                _rename_variable_refs(form, self.name, new_name)
+        variables[self.index] = copy.deepcopy(self.new)
+
+    def undo(self) -> None:
+        assert self.old is not None
+        _var_list(self.form, self.project)[self.index] = self.old
+        for form, data in reversed(self.before):
+            restored = Form.from_dict(data)
+            form.root = restored.root
+            form.menubar = restored.menubar
+            form.var_events = restored.var_events
+
+
+def _rename_variable_refs(form: Form, old: str, new: str) -> None:
+    for node in form.widgets():
+        for key in VARIABLE_PROPS:
+            if node.props.get(key) == old:
+                node.props[key] = new
+    for item in form.menu_items():
+        if item.variable == old:
+            item.variable = new
+    if old in form.var_events:
+        form.var_events = {(new if k == old else k): v for k, v in form.var_events.items()}
+
+
+class SetVarHandler(Command):
+    """Bind the ``changed`` event of variable ``name`` to ``handler`` (``None`` unbinds)."""
+
+    def __init__(self, form: Form, name: str, handler: str | None) -> None:
+        self.form = form
+        self.name = name
+        self.handler = handler
+        self.old: EventBinding | None = None
+        self.text = f"Bind {name} changed" if handler else f"Unbind {name} changed"
+
+    def redo(self) -> None:
+        if self.handler is not None and not is_identifier(self.handler):
+            raise CommandError(f"{self.handler!r} is not a valid handler name")
+        self.old = copy.deepcopy(self.form.var_events.get(self.name))
+        if self.handler is None:
+            self.form.var_events.pop(self.name, None)
+        else:
+            self.form.var_events[self.name] = EventBinding(handler=self.handler)
+
+    def undo(self) -> None:
+        if self.old is None:
+            self.form.var_events.pop(self.name, None)
+        else:
+            self.form.var_events[self.name] = copy.deepcopy(self.old)
 
 
 # --------------------------------------------------------------------- tracks

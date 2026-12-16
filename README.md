@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M5 (import tracking and export)
+## Status: M6 (variables)
 
 | Area | State |
 | --- | --- |
@@ -29,7 +29,9 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Dev venv per project (`.tkstudio/venv-dev-<os>`), install missing packages from the Imports panel | done |
 | Export: flatten, verify, build venv (uv or venv + pip), PyInstaller spec, one-file or one-folder, smoke test | done |
 | Build kit (source, spec, pinned requirements, build script) for the other OS | done |
-| Variables (M6) | next |
+| Form and app variables (tk-backed or plain), `AppState` shared by every form as `self.app` | done |
+| `changed` handlers on variables (`on_<name>_changed`), Variables panel with live values during a run | done |
+| Event sheet (M7) | next |
 
 ## Layout
 

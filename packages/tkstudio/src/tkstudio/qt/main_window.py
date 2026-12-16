@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..codegen import RenamePlan, ensure_support, generate_ui
 from ..codegen.naming import logic_path
-from ..codegen.project import FileIO
+from ..codegen.project import FileIO, sync_app_state
 from ..design import ops
 from ..design.geometry import compare_geometry, parse_geometry
 from ..design.layout import DropTarget, LayoutEngine
@@ -59,6 +59,7 @@ from .problems import ProblemsPanel
 from .property_panel import PropertyPanel
 from .runner import RunnerController
 from .session import FormSession, ProjectSession
+from .variables_panel import VariablesPanel
 from .wire_dialogs import EventChooserDialog, GeometryReportDialog
 
 __all__ = ["CLIPBOARD_MIME", "MainWindow"]
@@ -96,6 +97,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.props = PropertyPanel()
         self.problems = ProblemsPanel()
         self.output = OutputPanel()
+        self.variables = VariablesPanel()
         self._init_build()
         palette_dock = self._dock(self.palette, "Palette", Qt.DockWidgetArea.LeftDockWidgetArea)
         tree_dock = self._dock(self.tree, "Object tree", Qt.DockWidgetArea.RightDockWidgetArea)
@@ -103,8 +105,11 @@ class MainWindow(BuildMixin, QMainWindow):
         problems_dock = self._dock(self.problems, "Problems", Qt.DockWidgetArea.BottomDockWidgetArea)
         output_dock = self._dock(self.output, "Output", Qt.DockWidgetArea.BottomDockWidgetArea)
         imports_dock = self._dock(self.imports_panel, "Imports", Qt.DockWidgetArea.BottomDockWidgetArea)
+        variables_dock = self._dock(self.variables, "Variables", Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(problems_dock, output_dock)
         self.tabifyDockWidget(output_dock, imports_dock)
+        self.tabifyDockWidget(imports_dock, variables_dock)
+        self.variables_dock = variables_dock
         problems_dock.raise_()
         self.output_dock = output_dock
         self.resizeDocks([palette_dock, props_dock], [200, 380], Qt.Orientation.Horizontal)
@@ -118,6 +123,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.problems.activated_other.connect(self._on_problem_other)
         self.output.location_activated.connect(lambda path, line: self.jump_to(Path(path), line))
         self.props.editor_mode_changed.connect(self.set_editor_mode)
+        self.variables.handler_requested.connect(lambda fid, handler: self.open_handler(fid, handler))
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         self._problems_timer = QTimer(self)
@@ -414,6 +420,8 @@ class MainWindow(BuildMixin, QMainWindow):
         self.preview_problems = []
         self.tree.set_session(None)
         self.props.set_session(None)
+        self.variables.set_session(None)
+        self.variables.clear_live()
         self.views.clear()
         for pane in self.code_panes.values():
             pane.deleteLater()
@@ -573,6 +581,7 @@ class MainWindow(BuildMixin, QMainWindow):
         fs = self.current
         self.tree.set_session(fs)
         self.props.set_session(fs)
+        self.variables.set_session(fs)
         self._sync_actions()
         if fs is not None and self.preview_runner.is_active and fs.form_id != self.preview_form:
             self.reload_preview()
@@ -813,6 +822,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.update_problems()
         self.output.root = self.project.folder.root
         config = self._run_config(self.project.folder.project.entry_form, mode)
+        self.variables.clear_live()
         self.app_runner.restart(config)
         self._watch_code()
         self._sync_actions()
@@ -867,6 +877,8 @@ class MainWindow(BuildMixin, QMainWindow):
         kind = msg["type"]
         if kind == "log":
             self.output.append_text(f"{msg['text']}\n", "info")
+        elif kind == "var.changed" and runner is self.app_runner:
+            self.variables.on_var_changed(msg)
         elif kind == "imports.trace" and runner is self.app_runner:
             self.on_imports_trace(list(msg.get("modules") or []))
         elif kind == "wire.pick" and runner is self.app_runner:
@@ -1111,6 +1123,10 @@ class MainWindow(BuildMixin, QMainWindow):
         form = folder.forms[fid]
         if has_errors(validate_form(form)):
             return None
+        try:
+            sync_app_state(folder)
+        except OSError as exc:
+            self.show_status(f"Cannot write the app state module: {exc}")
         return generate_ui(folder.project, form, self.project.registry, source=folder.form_paths[fid]).text
 
     def reload_preview(self) -> bool:

@@ -21,6 +21,7 @@ from ..model.form import Form, WidgetNode
 from ..model.io import ProjectFolder, atomic_write_text
 from ..model.validation import ERROR, WARNING, Problem, has_errors, validate_form, validate_project
 from ..widgets.descriptor import WidgetRegistry
+from .appstate import app_state_path, app_state_source
 from .naming import (
     default_handler_name,
     event_def,
@@ -49,9 +50,11 @@ __all__ = [
     "locate_handler",
     "main_template",
     "plan_rename",
+    "sync_app_state",
 ]
 
 BACKUP_DIR = ".tkstudio/backups"
+PROJECT_SOURCE = "the project file (app variables)"
 
 
 def _read_disk(path: Path) -> str | None:
@@ -120,6 +123,8 @@ def main_template(package: str) -> str:
 
 
 def _describe(form: Form, uid: str, event: str) -> str:
+    if uid.startswith("$"):
+        return f"changes to variable {uid[1:]}"
     if form.contains(uid):
         node = form.find(uid)
         if node is form.root:
@@ -225,7 +230,22 @@ def ensure_support(folder: ProjectFolder) -> list[str]:
     if not support.exists():
         atomic_write_text(support, support_source())
         report.written.append(_rel(folder, support))
+    app_state = folder.root / app_state_path(folder.project.package)
+    if not app_state.exists():
+        atomic_write_text(app_state, app_state_source(folder.project, PROJECT_SOURCE))
+        report.written.append(_rel(folder, app_state))
     return report.written
+
+
+def sync_app_state(folder: ProjectFolder) -> bool:
+    """Rewrite ``ui/_tks_app.py`` if the app variables changed. The preview calls it before each
+    build, so unsaved app variables work there too. Returns whether the file was written."""
+    path = folder.root / app_state_path(folder.project.package)
+    text = app_state_source(folder.project, PROJECT_SOURCE)
+    if _read_disk(path) == text:
+        return False
+    atomic_write_text(path, text)
+    return True
 
 
 def generate_project(
@@ -252,6 +272,9 @@ def generate_project(
     for init, text in _package_inits(folder):
         _ensure_file(folder, init, text, FileIO(), report)
     _write_generated(folder, root / support_path(package), support_source(), report, stamp, None)
+    _write_generated(
+        folder, root / app_state_path(package), app_state_source(project, PROJECT_SOURCE), report, stamp, None
+    )
 
     for fid, form in folder.forms.items():
         if _form_errors(form):

@@ -153,3 +153,24 @@ Export downloads PyInstaller the first time, so this section needs an internet c
 | M5-19 | Delete the folder `.tkstudio\build\windows\venv`, Export, and while `== Build venv` is running choose **Build › Cancel build** | Output ends with `■ Export for Windows: cancelled` and Export is enabled again. (A pip process may finish in the background for a few seconds) |
 | M5-20 | In PowerShell: `tkstudio imports $env:TEMP\tks-manual`, then `tkstudio export $env:TEMP\tks-manual --mode onedir --no-smoke` | The first prints the module table and a summary line; the second prints the same steps as the designer and ends with `export ok` |
 | M5-21 | If Windows Defender or another antivirus warned about any exe in M5-12 to M5-15 | Report it with the mode (one file or one folder) |
+
+## M6. Variables (new)
+
+Continue in the same project (`$env:TEMP\tks-manual`). If you start fresh, do S-5 and S-6 first and add an **Entry** and a **Label** to the form.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M6-1 **(quick)** | Click the **Variables** tab at the bottom (beside Problems, Output and Imports) | An empty table with columns Name, Type, Scope, tk, Default, On change, Value, and the hint `No variables yet…` |
+| M6-2 **(quick)** | Click **Add…**. Name `name`, Type `str`, Scope `form`, tk ticked, Default `hello`, OK | A row `name · str · form · yes · hello` appears |
+| M6-3 **(quick)** | Select the Entry `ent_1`; in Properties set **textvariable** to `name`. Select the Label `lbl_1` and set its **textvariable** to `name` too | Both dropdowns list `name`. The canvas keeps showing the label's text (a label with no text would show `{name}`); in the running app the variable wins |
+| M6-4 **(quick)** | **F5**, type in the entry | The label repeats every key you type, with no code written (the M6 "done when"). The Variables tab's **Value** column follows along, for example `'hello world'` |
+| M6-5 | Stop the app. **Add…** a variable `count`, Type `int`, Scope **app**, Default `0`, OK | A row with Scope `app` appears. The `.tkproj` file lists it under `app_variables` after **Ctrl+S** |
+| M6-6 | Add a second Label and bind its **textvariable** to `count` (it is listed below the form variables). Double-click the button `btn_hello` to open its handler and add `self.app.var_count.set(self.app.var_count.get() + 1)`. **Ctrl+S**, **F5**, click the button three times | The new label counts 1, 2, 3. The Variables tab shows `count` = `3` |
+| M6-7 | Stop the app. Select the `name` row and click **On change →** | `main.py` opens at a new `def on_name_changed(self):` stub whose docstring says `Handle changes to variable name.`; the row's **On change** column shows `on_name_changed` |
+| M6-8 | Replace the stub's docstring with `print("name is now", self.var_name.get())`, **Ctrl+S**, **F5**, type a letter in the entry | Output prints `name is now …` once per key press |
+| M6-9 | Stop the app. Select the `name` row, **Edit…**, rename it to `user_name`, OK | The entry's and labels' **textvariable** now say `user_name`; the row's On change still shows `on_name_changed` (the handler keeps its name). **Ctrl+Z** undoes the rename everywhere; redo with **Ctrl+Y** |
+| M6-10 | **Edit…** a variable and give it Type `int` with Default `abc` | The dialog shows a red message (`invalid literal…`) and stays open. Cancel |
+| M6-11 | Add a variable `items`, Type `list`, Default `["a", "b"]` | The tk box is unticked and greyed out (lists are plain attributes). The **On change →** button is greyed out for that row, and the variable is not offered in the textvariable dropdowns |
+| M6-12 | Select the `user_name` row and **Delete** | The row and its On change binding go. Problems shows an error for every widget still bound to `user_name`. **Ctrl+Z** brings it back |
+| M6-13 | **F7** (live preview) and add another app variable without saving, bind a label to it | The preview rebuilds and shows the label (unsaved app variables work in the preview). Close the preview |
+| M6-14 | In PowerShell: `cd $env:TEMP\tks-manual\src; python -m manual_test` | The app runs without TkStudio: the entry/label echo and the counter work. `src\manual_test\ui\_tks_app.py` holds `class AppState` with `var_count` |

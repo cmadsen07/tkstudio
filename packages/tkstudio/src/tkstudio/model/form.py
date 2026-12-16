@@ -30,6 +30,7 @@ __all__ = [
     "TrackDef",
     "Variable",
     "WidgetNode",
+    "var_key",
 ]
 
 FORM_SCHEMA = 1
@@ -350,7 +351,12 @@ class FormMeta:
         )
 
 
-_FORM_KEYS = {"schema", "form", "variables", "root", "menubar"}
+_FORM_KEYS = {"schema", "form", "variables", "root", "menubar", "var_events"}
+
+
+def var_key(name: str) -> str:
+    """The dispatch key of a variable's ``changed`` event: ``$name``."""
+    return f"${name}"
 
 
 @dataclass
@@ -360,6 +366,8 @@ class Form:
     variables: list[Variable] = field(default_factory=list)
     #: Top-level menus (cascades). Empty means the form has no menubar.
     menubar: list[MenuItem] = field(default_factory=list)
+    #: Variable name -> binding of its ``changed`` event (form or app variables).
+    var_events: dict[str, EventBinding] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ---- construction
@@ -426,6 +434,9 @@ class Form:
         for item in self.menu_items():
             if item.handler:
                 out.setdefault(item.handler, []).append((item.uid, "command"))
+        for name, binding in self.var_events.items():
+            if binding.handler:
+                out.setdefault(binding.handler, []).append((var_key(name), "changed"))
         return out
 
     def menu_items(self) -> Iterator[MenuItem]:
@@ -457,6 +468,8 @@ class Form:
         }
         if self.menubar:
             out["menubar"] = [m.to_dict() for m in self.menubar]
+        if self.var_events:
+            out["var_events"] = {k: v.to_dict() for k, v in self.var_events.items()}
         out.update(copy.deepcopy(self.extra))
         return out
 
@@ -473,6 +486,7 @@ class Form:
         variables = p.get_list(d, "variables", path, [])
         v_path = p.join(path, "variables")
         m_path = p.join(path, "menubar")
+        ve_path = p.join(path, "var_events")
         return cls(
             meta=FormMeta.from_dict(p.get_mapping(d, "form", path), p.join(path, "form")),
             root=WidgetNode.from_dict(p.get_mapping(d, "root", path), p.join(path, "root")),
@@ -480,5 +494,9 @@ class Form:
             menubar=[
                 MenuItem.from_dict(m, p.join(m_path, i)) for i, m in enumerate(p.get_list(d, "menubar", path, []))
             ],
+            var_events={
+                k: EventBinding.from_dict(v, p.join(ve_path, k))
+                for k, v in p.get_mapping(d, "var_events", path, {}).items()
+            },
             extra=copy.deepcopy(p.extras(d, _FORM_KEYS)),
         )

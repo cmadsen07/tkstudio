@@ -296,6 +296,18 @@ def validate_form(form: Form) -> list[Problem]:
 
     out.extend(_validate_menubar(form, uids))
 
+    for name, binding in form.var_events.items():
+        if binding.handler is not None and not is_identifier(binding.handler):
+            out.append(
+                Problem(
+                    ERROR,
+                    "handler-name",
+                    f"handler {binding.handler!r} for changes to {name!r} is not a valid identifier",
+                    fid,
+                    path=f"var_events.{name}",
+                )
+            )
+
     var_attrs = {f"var_{v.name}" for v in form.variables}
     for handler in form.handlers():
         if handler in names or handler in var_attrs:
@@ -367,6 +379,30 @@ def validate_project(project: Project, forms: dict[str, Form] | None = None) -> 
                     )
                 )
             classes[form.meta.class_name] = fid
+        app_names = {v.name for v in project.app_variables}
+        for fid, form in forms.items():
+            for var in form.variables:
+                if var.name in app_names:
+                    out.append(
+                        Problem(
+                            WARNING,
+                            "var-shadows-app",
+                            f"form variable {var.name!r} hides the app variable of the same name in this form",
+                            fid,
+                        )
+                    )
+            known = {v.name for v in form.variables} | app_names
+            for name in form.var_events:
+                if name not in known:
+                    out.append(
+                        Problem(
+                            WARNING,
+                            "var-event-unknown",
+                            f"a handler is bound to changes of {name!r}, which is not a declared variable",
+                            fid,
+                            path=f"var_events.{name}",
+                        )
+                    )
         entry = forms.get(project.entry_form)
         if entry is not None and entry.meta.kind != "root":
             out.append(Problem(ERROR, "entry-kind", "the entry form must have kind 'root'", project.entry_form))
