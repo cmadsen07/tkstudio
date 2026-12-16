@@ -22,7 +22,7 @@ from ..model.menu import MenuItem
 from ..model.project import Project
 from ..model.validation import ERROR, WARNING, Problem
 from ..widgets.descriptor import PropertyDef, WidgetDescriptor, WidgetRegistry
-from .naming import event_def, ui_class
+from .naming import ev_method, event_def, events_class, events_module, ui_class
 
 __all__ = [
     "HEADER_MARK",
@@ -45,6 +45,10 @@ TK_VAR_CLASSES = {"str": "tk.StringVar", "int": "tk.IntVar", "float": "tk.Double
 class GeneratedFile:
     text: str
     problems: list[Problem] = field(default_factory=list)
+    #: (name, event) of every routed event, in order
+    keys: list[tuple[str, str]] = field(default_factory=list)
+    #: (name, event) -> Python handler
+    handlers: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------ header
@@ -130,7 +134,20 @@ class _Emitter:
 
 
 class _UIGenerator:
-    def __init__(self, project: Project, form: Form, registry: WidgetRegistry, *, entry: bool) -> None:
+    def __init__(
+        self,
+        project: Project,
+        form: Form,
+        registry: WidgetRegistry,
+        *,
+        entry: bool,
+        sheet_keys: set[tuple[str, str]] | None = None,
+        export: bool = False,
+    ) -> None:
+        self.sheet_keys = set(sheet_keys or ())
+        self.export = export
+        #: Every (name, event) the UI routes, in order; export mode gives each a direct method.
+        self.keys: list[tuple[str, str]] = []
         self.project = project
         self.form = form
         self.registry = registry
@@ -219,10 +236,11 @@ class _UIGenerator:
             out.line(0, f"import {module}")
         out.line(0)
         out.line(0, f"from {package}.ui._tks_app import AppState")
+        out.line(0, f"from {package}.ui.{events_module(form.meta.id)} import {events_class(form)}")
         out.line(0, f"from {package}.ui._tks_support import {', '.join(support_names)}")
         out.line(0)
         out.line(0)
-        out.line(0, f"class {cls}(FormBase):")
+        out.line(0, f"class {cls}({events_class(form)}, FormBase):")
         out.line(1, f'"""Widgets of the {form.meta.class_name} form. Handlers live in the logic class."""')
         out.line(0)
         out.line(1, f"_tks_form = {py_literal(form.meta.id)}")
@@ -383,8 +401,10 @@ class _UIGenerator:
                 args.append(f"{key}={py_literal(value)}")
         command = node.events.get("command")
         ev = desc.event("command")
-        if command and command.handler and ev is not None and ev.kind == "command":
-            args.append(f'command=self._tks_dispatch({py_literal(node.name)}, "command")')
+        if ((command and command.handler) or (node.name, "command") in self.sheet_keys) and (
+            ev is not None and ev.kind == "command"
+        ):
+            args.append(f"command={self.dispatch(node.name, 'command')}")
         out.call(2, f"{self.attr(node)} = {self.class_expr(desc)}", args)
         if after:
             out.call(2, f"{self.attr(node)}.configure", after)
@@ -462,7 +482,7 @@ class _UIGenerator:
             common.append(f"value={py_literal(item.value)}")
         if item.handler:
             self.handlers[(item.uid, "command")] = item.handler
-            common.append(f'command=self._tks_dispatch({py_literal(item.uid)}, "command")')
+            common.append(f"command={self.dispatch(item.uid, 'command')}")
         if item.kind not in ("command", "checkbutton", "radiobutton"):
             self.warn("codegen-menu-kind", f"menu entry {item.label!r} has unknown kind {item.kind!r}", item.uid)
             return
@@ -470,24 +490,42 @@ class _UIGenerator:
 
     # ---- events
 
+    def dispatch(self, name: str, event: str) -> str:
+        """The callable a tk option, bind or trace gets for event ``(name, event)``."""
+        if (name, event) not in self.keys:
+            self.keys.append((name, event))
+        if self.export:
+            return f"self.{ev_method(name, event)}"
+        return f"self._tks_dispatch({py_literal(name)}, {py_literal(event)})"
+
+    def node_events(self, node: WidgetNode) -> dict[str, str | None]:
+        """Event -> handler (``None`` when only event-sheet rows handle it)."""
+        out: dict[str, str | None] = {e: b.handler for e, b in node.events.items() if b.handler}
+        for name, event in sorted(self.sheet_keys):
+            if name == node.name:
+                out.setdefault(event, None)
+        return out
+
     def collect_events(self, node: WidgetNode, desc: WidgetDescriptor) -> None:
         is_root = node is self.form.root
-        for event, binding in node.events.items():
-            if not binding.handler:
-                continue
+        for event, handler in self.node_events(node).items():
             ev = event_def(self.form, self.registry, node, event)
             key = (node.name, event)
-            dispatch = f"self._tks_dispatch({py_literal(node.name)}, {py_literal(event)})"
             if is_root and event == "opened":
-                self.handlers[key] = binding.handler
-                self.event_lines.append(f"master.after_idle({dispatch})")
+                if handler:
+                    self.handlers[key] = handler
+                self.event_lines.append(f"master.after_idle({self.dispatch(node.name, event)})")
             elif is_root and event == "closing":
-                self.handlers[key] = binding.handler
+                if handler:
+                    self.handlers[key] = handler
+                if key not in self.keys:
+                    self.keys.append(key)
                 self.event_lines.append('master.protocol("WM_DELETE_WINDOW", self._tks_close)')
             elif ev.kind == "command":
                 if desc.event(event) is None:
                     continue
-                self.handlers[key] = binding.handler
+                if handler:
+                    self.handlers[key] = handler
             elif ev.kind == "changed":
                 var = self._bound_variable(node, desc)
                 if var is None:
@@ -497,14 +535,18 @@ class _UIGenerator:
                         node.uid,
                     )
                     continue
-                self.handlers[key] = binding.handler
-                self.event_lines.append(f"self._tks_trace({var}, {dispatch})")
+                if handler:
+                    self.handlers[key] = handler
+                self.event_lines.append(f"self._tks_trace({var}, {self.dispatch(node.name, event)})")
             else:
                 if not (event.startswith("<") and event.endswith(">")):
                     self.warn("codegen-bind", f"{event!r} on {node.name!r} is not a bind sequence", node.uid, ERROR)
                     continue
-                self.handlers[key] = binding.handler
-                self.event_lines.append(f"{self.attr(node)}.bind({py_literal(event)}, {dispatch})")
+                if handler:
+                    self.handlers[key] = handler
+                self.event_lines.append(
+                    f"{self.attr(node)}.bind({py_literal(event)}, {self.dispatch(node.name, event)})"
+                )
 
     def _bound_variable(self, node: WidgetNode, desc: WidgetDescriptor) -> str | None:
         for pd in desc.properties:
@@ -515,26 +557,28 @@ class _UIGenerator:
         return None
 
     def collect_var_events(self) -> None:
-        """``trace_add`` for every variable whose ``changed`` event is bound."""
-        for name, binding in self.form.var_events.items():
-            if not binding.handler:
-                continue
+        """A trace for every variable whose ``changed`` event has a handler or sheet rows."""
+        names: dict[str, str | None] = {n: b.handler for n, b in self.form.var_events.items() if b.handler}
+        for name, event in sorted(self.sheet_keys):
+            if name.startswith("$") and event == "changed":
+                names.setdefault(name[1:], None)
+        for name, handler in names.items():
             found = self.lookup_variable(name)
             if found is None:
-                self.warn("codegen-variable", f"a handler is bound to changes of unknown variable {name!r}")
+                self.warn("codegen-variable", f"changes of unknown variable {name!r} are handled")
                 continue
             var, expr = found
             if not var.tk:
                 self.warn(
                     "codegen-variable-plain",
                     f"{name!r} is a plain variable, so changes to it cannot be traced; "
-                    f"make it a tk Variable or call {binding.handler} yourself",
+                    "make it a tk Variable or react to it in Python",
                 )
                 continue
             key = var_key(name)
-            self.handlers[(key, "changed")] = binding.handler
-            dispatch = f'self._tks_dispatch({py_literal(key)}, "changed")'
-            self.event_lines.append(f"self._tks_trace({expr}, {dispatch})")
+            if handler:
+                self.handlers[(key, "changed")] = handler
+            self.event_lines.append(f"self._tks_trace({expr}, {self.dispatch(key, 'changed')})")
 
     def build_events(self) -> None:
         self.collect_var_events()
@@ -624,15 +668,37 @@ def _pages(node: WidgetNode) -> Iterator[WidgetNode]:
 
 
 def generate_ui(
-    project: Project, form: Form, registry: WidgetRegistry, *, source: str, entry: bool | None = None
+    project: Project,
+    form: Form,
+    registry: WidgetRegistry,
+    *,
+    source: str,
+    entry: bool | None = None,
+    sheet_keys: set[tuple[str, str]] | None = None,
+    export: bool = False,
+    form_classes: dict[str, str] | None = None,
 ) -> GeneratedFile:
     """The UI module text for ``form``, with header, plus any codegen problems.
 
     ``source`` is the form file's project-relative path, named in the header.
     ``entry`` marks the entry form (it applies the ttk theme and the smoke-test
-    hook); by default it is taken from the project.
+    hook); by default it is taken from the project. ``sheet_keys`` are the
+    events the form's event sheet handles (compiled from ``form.sheet`` when
+    not given). With ``export`` every event is wired straight to a method of
+    the compiled events mixin instead of going through ``_tks_dispatch``.
     """
     is_entry = form.meta.id == project.entry_form if entry is None else entry
-    gen = _UIGenerator(project, form, registry, entry=is_entry)
+    problems: list[Problem] = []
+    if sheet_keys is None:
+        from .events import compile_form_sheet, sheet_problems
+
+        compiled = compile_form_sheet(project, form, form_classes)
+        sheet_keys = set(compiled.triggers)
+        problems = sheet_problems(form, compiled)
+    gen = _UIGenerator(project, form, registry, entry=is_entry, sheet_keys=sheet_keys, export=export)
     body = gen.generate()
-    return GeneratedFile(with_header(body, source), gen.problems)
+    gen.problems.extend(problems)
+    out = GeneratedFile(with_header(body, source), gen.problems)
+    out.keys = list(gen.keys)
+    out.handlers = dict(gen.handlers)
+    return out

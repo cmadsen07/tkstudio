@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tkstudio_runtime.sheet.compiler import method_name
+
 from ..model.form import Form, WidgetNode
 from ..model.menu import MenuItem
 from ..widgets.descriptor import EventDef, WidgetRegistry
@@ -9,8 +11,12 @@ from ..widgets.descriptor import EventDef, WidgetRegistry
 __all__ = [
     "FORM_EVENTS",
     "default_handler_name",
+    "ev_method",
     "event_def",
     "event_slug",
+    "events_class",
+    "events_module",
+    "events_path",
     "handler_params",
     "logic_module",
     "logic_path",
@@ -90,6 +96,24 @@ def ui_path(package: str, form_id: str) -> str:
 def logic_path(package: str, form_id: str) -> str:
     """POSIX path, relative to the project root, of a form's user logic module."""
     return f"src/{package}/logic/{logic_module(form_id)}.py"
+
+
+def events_module(form_id: str) -> str:
+    return f"events_{form_id}"
+
+
+def events_class(form: Form) -> str:
+    return f"{form.meta.class_name}Events"
+
+
+def events_path(package: str, form_id: str) -> str:
+    """POSIX path, relative to the project root, of a form's compiled event-sheet mixin."""
+    return f"src/{package}/ui/{events_module(form_id)}.py"
+
+
+def ev_method(name: str, event: str) -> str:
+    """Export mode: the method an event is wired to (``_tks_ev_<name>_<event>``)."""
+    return method_name(name, event).replace("_tks_rows_", "_tks_ev_", 1)
 
 
 def support_path(package: str) -> str:

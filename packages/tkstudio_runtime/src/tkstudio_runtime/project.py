@@ -25,6 +25,8 @@ class ProjectInfo:
     ttk_theme: str = ""
     #: form id -> class name of the form's logic class
     forms: dict[str, str] = field(default_factory=dict)
+    #: form id -> project-relative path of its form file
+    form_files: dict[str, str] = field(default_factory=dict)
 
     @property
     def src(self) -> Path:
@@ -35,6 +37,17 @@ class ProjectInfo:
 
     def logic_module(self, form: str) -> str:
         return f"{self.package}.logic.{form}"
+
+    def sheet_file(self, form: str) -> Path:
+        """``forms/<id>.events.json``: the form's event sheet (next to its form file)."""
+        rel = self.form_files.get(form, f"forms/{form}.form.json")
+        name = rel.rsplit("/", 1)[-1]
+        base = name[: -len(".form.json")] if name.endswith(".form.json") else name.rsplit(".", 1)[0]
+        return (
+            self.root / rel.rsplit("/", 1)[0] / f"{base}.events.json"
+            if "/" in rel
+            else self.root / f"{base}.events.json"
+        )
 
     def ui_file(self, form: str) -> Path:
         return self.src / self.package / "ui" / f"ui_{form}.py"
@@ -81,4 +94,5 @@ def load_project(path: Path) -> ProjectInfo:
         fid, cls = form.get("id"), form.get("class")
         if isinstance(fid, str) and isinstance(cls, str):
             info.forms[fid] = cls
+            info.form_files[fid] = rel
     return info

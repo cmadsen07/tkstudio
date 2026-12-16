@@ -368,6 +368,8 @@ class Form:
     menubar: list[MenuItem] = field(default_factory=list)
     #: Variable name -> binding of its ``changed`` event (form or app variables).
     var_events: dict[str, EventBinding] = field(default_factory=dict)
+    #: Event-sheet rows (JSON dicts). Stored in ``<form>.events.json``, not in the form file.
+    sheet: list[dict[str, Any]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ---- construction

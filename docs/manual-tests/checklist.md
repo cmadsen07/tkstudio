@@ -174,3 +174,24 @@ Continue in the same project (`$env:TEMP\tks-manual`). If you start fresh, do S-
 | M6-12 | Select the `user_name` row and **Delete** | The row and its On change binding go. Problems shows an error for every widget still bound to `user_name`. **Ctrl+Z** brings it back |
 | M6-13 | **F7** (live preview) and add another app variable without saving, bind a label to it | The preview rebuilds and shows the label (unsaved app variables work in the preview). Close the preview |
 | M6-14 | In PowerShell: `cd $env:TEMP\tks-manual\src; python -m manual_test` | The app runs without TkStudio: the entry/label echo and the counter work. `src\manual_test\ui\_tks_app.py` holds `class AppState` with `var_count` |
+
+## M7. Event sheet (new)
+
+Continue in the same project. The form needs an **Entry** `ent_1`, a **Label** `lbl_1` and a **Button** `btn_1`, plus the form variable `name` from M6 (str, tk) and an app variable `count` (int).
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M7-1 **(quick)** | Click the **Event sheet** tab at the bottom (beside Variables) | An empty table with columns On, Trigger, Conditions, Actions, Comment and the hint `No rows yet…` |
+| M7-2 **(quick)** | **Add row…**. Trigger: Widget event, `btn_1`, `command`. Actions: **Add ▾ → Set variable**, Variable `count`, Value `$count + 1`. Comment `count clicks`. OK | One row: `btn_1 > command`, `(always)`, `$count = $count + 1`, `count clicks` |
+| M7-3 **(quick)** | Add a row: Trigger `btn_1 > command`, Actions **Set widget property**, Widget `lbl_1`, Property `text`, Value `f'Clicked {$count} times'` | A second row. Neither row is red |
+| M7-4 **(quick)** | **Ctrl+S**, **F5**, click the button three times | The label reads `Clicked 3 times`, with no Python written (the M7 "done when") |
+| M7-5 | Add a row: Trigger `ent_1 > <Return>`, Conditions `@ent_1.text.strip() == ''`, Actions **Show message** (kind `warning`, Title `'Empty'`, Message `'Type something first'`), Else **Set widget property** `lbl_1` `text` `'Hello ' + @ent_1.text` | Saved without warnings |
+| M7-6 | Save; in the app press Enter in the empty entry, then type `Ada` and press Enter | First a warning box, then the label reads `Hello Ada` |
+| M7-7 | Edit a row and type the condition `import os` (or `open('x')`), OK | The dialog refuses once with a red explanation; OK again keeps it and the row turns red with a tooltip; Problems lists it as an error. Fix or delete it |
+| M7-8 | Select a row, **▲ / ▼**, **Enable/disable**, **Add group**, then **Ctrl+Z** several times | Rows move, grey out (`—` in On), a blue group header appears; each step undoes |
+| M7-9 | **F6** (wire mode), Ctrl+click the button in the running app | The Event sheet tab comes to the front with the first `btn_1 > command` row selected (no Python handler is created, because the sheet handles it) |
+| M7-10 | Ctrl+Shift+click the label in the running app, choose `<Button-1>`, pick **Event-sheet row**, Open | A row dialog opens with the trigger filled in; OK adds the row and saves |
+| M7-11 | Select the `count clicks` row and click **To Python** | `logic\main.py` opens at a new `on_btn_1_command` method whose body is the row's code (`sheet_set_var(self, 'count', …)`); the row is greyed out with `(converted to on_btn_1_command)`. The app behaves the same after a restart |
+| M7-12 | Rename `btn_1` to `btn_go` in Properties | The sheet's triggers and any `@btn_1.` expressions follow the new name |
+| M7-13 | Open `forms\main.events.json` in a text editor | The rows are plain JSON (trigger, conditions, actions, comment), one object per row |
+| M7-14 | Export (one folder) and run the exe | Same behaviour as M7-4 and M7-6. In the build folder, `ui\events_main.py` holds compiled methods `_tks_ev_btn_go_command`; the sheet JSON is not interpreted in the exe |

@@ -19,12 +19,15 @@ from pathlib import Path
 
 from ..model.form import Form, WidgetNode
 from ..model.io import ProjectFolder, atomic_write_text
+from ..model.sheet import sheet_path
 from ..model.validation import ERROR, WARNING, Problem, has_errors, validate_form, validate_project
 from ..widgets.descriptor import WidgetRegistry
 from .appstate import app_state_path, app_state_source
+from .events import compile_form_sheet, events_source, sheet_problems
 from .naming import (
     default_handler_name,
     event_def,
+    events_path,
     handler_params,
     logic_path,
     support_path,
@@ -45,12 +48,15 @@ __all__ = [
     "app_template",
     "ensure_handler",
     "ensure_support",
+    "form_classes",
     "form_stubs",
     "generate_project",
     "locate_handler",
     "main_template",
     "plan_rename",
     "sync_app_state",
+    "sync_events",
+    "write_form_code",
 ]
 
 BACKUP_DIR = ".tkstudio/backups"
@@ -248,6 +254,54 @@ def sync_app_state(folder: ProjectFolder) -> bool:
     return True
 
 
+def form_classes(folder: ProjectFolder) -> dict[str, str]:
+    """Form id -> logic class name, for ``form.open`` in event sheets."""
+    return {fid: form.meta.class_name for fid, form in folder.forms.items()}
+
+
+def write_form_code(
+    folder: ProjectFolder,
+    registry: WidgetRegistry,
+    fid: str,
+    *,
+    export: bool = False,
+    root: Path | None = None,
+) -> tuple[str, str, list[Problem]]:
+    """The UI module and compiled events module of form ``fid``: (ui text, events text, problems).
+
+    With ``export`` the UI wires events straight to methods of the events mixin.
+    """
+    project = folder.project
+    form = folder.forms[fid]
+    classes = form_classes(folder)
+    compiled = compile_form_sheet(project, form, classes)
+    source = folder.form_paths[fid]
+    generated = generate_ui(project, form, registry, source=source, sheet_keys=set(compiled.triggers), export=export)
+    events = events_source(
+        project,
+        form,
+        compiled,
+        source=sheet_path(source),
+        export=export,
+        keys=generated.keys,
+        handlers=generated.handlers,
+    )
+    return generated.text, events, [*generated.problems, *sheet_problems(form, compiled)]
+
+
+def sync_events(folder: ProjectFolder, fid: str) -> bool:
+    """Rewrite ``ui/events_<form>.py`` if it would change. The preview imports it before the first save."""
+    form = folder.forms[fid]
+    project = folder.project
+    compiled = compile_form_sheet(project, form, form_classes(folder))
+    text = events_source(project, form, compiled, source=sheet_path(folder.form_paths[fid]))
+    path = folder.root / events_path(project.package, fid)
+    if _read_disk(path) == text:
+        return False
+    atomic_write_text(path, text)
+    return True
+
+
 def generate_project(
     folder: ProjectFolder,
     registry: WidgetRegistry,
@@ -287,9 +341,10 @@ def generate_project(
                 )
             )
             continue
-        generated = generate_ui(project, form, registry, source=folder.form_paths[fid])
-        report.problems.extend(generated.problems)
-        _write_generated(folder, root / ui_path(package, fid), generated.text, report, stamp, fid)
+        ui_text, events_text, problems = write_form_code(folder, registry, fid)
+        report.problems.extend(problems)
+        _write_generated(folder, root / events_path(package, fid), events_text, report, stamp, fid)
+        _write_generated(folder, root / ui_path(package, fid), ui_text, report, stamp, fid)
 
         lpath = root / logic_path(package, fid)
         template = logic_template(package, ui_module(fid), ui_class(form), form.meta.class_name, form.meta.title or fid)
@@ -350,7 +405,7 @@ def analyze_project(folder: ProjectFolder, registry: WidgetRegistry, io: FileIO 
         if _form_errors(form):
             continue
         upath = folder.root / ui_path(project.package, fid)
-        out.extend(generate_ui(project, form, registry, source=folder.form_paths[fid]).problems)
+        out.extend(write_form_code(folder, registry, fid)[2])
         existing = _read_disk(upath)
         if existing is not None and check_generated(existing) != "ok":
             out.append(

@@ -21,6 +21,7 @@ from typing import Any
 from .form import TK_VARIABLE_TYPES, EventBinding, Form, GridCell, TrackDef, Variable, WidgetNode
 from .menu import MenuItem
 from .project import Project
+from .sheet import rename_variable_in_rows, rename_widget_in_rows
 from .validation import is_identifier
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "SetGrid",
     "SetMenubar",
     "SetProperty",
+    "SetSheet",
     "SetTrack",
     "SetVarHandler",
     "SetVariable",
@@ -425,11 +427,14 @@ class RenameWidget(Command):
         node = self.form.find(self.uid)
         _check_free_name(self.form, self.new_name, ignore_uid=self.uid)
         self.old_name = node.name
+        self.old_sheet = copy.deepcopy(self.form.sheet)
         node.name = self.new_name
+        rename_widget_in_rows(self.form.sheet, self.old_name, self.new_name)
 
     def undo(self) -> None:
         assert self.old_name is not None
         self.form.find(self.uid).name = self.old_name
+        self.form.sheet = self.old_sheet
 
 
 class SetEventHandler(Command):
@@ -546,7 +551,7 @@ class SetVariable(Command):
         self.name = name
         self.new = copy.deepcopy(new)
         self.forms = forms if forms is not None else [form]
-        self.before: list[tuple[Form, dict[str, Any]]] = []
+        self.before: list[tuple[Form, dict[str, Any], list[dict[str, Any]]]] = []
         self.old: Variable | None = None
         self.index = -1
         self.text = f"Edit variable {name}"
@@ -573,18 +578,19 @@ class SetVariable(Command):
         self.before = []
         if new_name != self.name:
             for form in self._targets():
-                self.before.append((form, form.to_dict()))
+                self.before.append((form, form.to_dict(), copy.deepcopy(form.sheet)))
                 _rename_variable_refs(form, self.name, new_name)
         variables[self.index] = copy.deepcopy(self.new)
 
     def undo(self) -> None:
         assert self.old is not None
         _var_list(self.form, self.project)[self.index] = self.old
-        for form, data in reversed(self.before):
+        for form, data, sheet in reversed(self.before):
             restored = Form.from_dict(data)
             form.root = restored.root
             form.menubar = restored.menubar
             form.var_events = restored.var_events
+            form.sheet = sheet
 
 
 def _rename_variable_refs(form: Form, old: str, new: str) -> None:
@@ -597,6 +603,24 @@ def _rename_variable_refs(form: Form, old: str, new: str) -> None:
             item.variable = new
     if old in form.var_events:
         form.var_events = {(new if k == old else k): v for k, v in form.var_events.items()}
+    rename_variable_in_rows(form.sheet, old, new)
+
+
+class SetSheet(Command):
+    """Replace a form's event-sheet rows (every sheet edit is one of these)."""
+
+    def __init__(self, form: Form, rows: list[dict[str, Any]], text: str = "Edit event sheet") -> None:
+        self.form = form
+        self.rows = copy.deepcopy(rows)
+        self.old: list[dict[str, Any]] = []
+        self.text = text
+
+    def redo(self) -> None:
+        self.old = self.form.sheet
+        self.form.sheet = copy.deepcopy(self.rows)
+
+    def undo(self) -> None:
+        self.form.sheet = self.old
 
 
 class SetVarHandler(Command):

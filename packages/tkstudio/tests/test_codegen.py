@@ -86,7 +86,7 @@ def test_rich_form_generates_readable_valid_code(rich):
     text = out.text
     compile(text, "ui_main.py", "exec")
     assert "from richdemo.ui._tks_support import FormBase" in text
-    assert "class MainFormUI(FormBase):" in text
+    assert "class MainFormUI(MainFormEvents, FormBase):" in text
     assert 'self.var_name = tk.StringVar(master=master, value="world")' in text
     assert "self.var_items = [1, 2]" in text
     assert "self.ent_name = ttk.Entry(self.frm_root, textvariable=self.var_name)" in text
@@ -212,7 +212,7 @@ def test_support_source_is_valid_and_self_contained():
         elif isinstance(node, ast.ImportFrom):
             modules.add((node.module or "").split(".")[0])
     assert "tkstudio_runtime" not in modules
-    assert modules <= {"__future__", "contextlib", "os", "sys", "pathlib", "typing", "collections"}
+    assert modules <= {"__future__", "contextlib", "os", "sys", "pathlib", "typing", "collections", "tkinter"}
     names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     assert {"resource_path", "safe_get", "FormBase"} <= names
 

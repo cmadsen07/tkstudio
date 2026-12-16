@@ -317,14 +317,16 @@ class _Export:
         return problems, tracked
 
     def write_build_folder(self, lock: ImportsLock) -> Path:
-        flat = flatten(self.folder, self.build)
+        flat = flatten(self.folder, self.build, self.registry)
+        if flat.compiled:
+            self.log(f"compiled the event wiring of {len(flat.compiled)} form(s) to direct method calls")
         for rel in flat.stripped:
             self.log(f"removed dev hooks from {rel}")
         self.log(f"{len(flat.files)} module(s) in {flat.src.relative_to(self.folder.root).as_posix()}")
         issues = verify(flat.src)
         if issues:
             raise _Stop([Problem(ERROR, "export-verify", issue) for issue in issues])
-        self.log("verified: no tkstudio_runtime imports, no dev hooks")
+        self.log("verified: no tkstudio_runtime imports, no dev hooks, no _tks_dispatch calls")
 
         data = self.build / "data"
         if data.exists():

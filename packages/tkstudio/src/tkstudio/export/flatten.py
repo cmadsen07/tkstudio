@@ -19,7 +19,10 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..codegen.naming import events_module, ui_module
+from ..codegen.project import write_form_code
 from ..model.io import ProjectFolder, atomic_write_text
+from ..widgets.descriptor import WidgetRegistry
 
 __all__ = ["ENTRY_SCRIPT", "FlattenResult", "entry_source", "flatten", "strip_dev_hooks", "verify"]
 
@@ -37,6 +40,8 @@ class FlattenResult:
     src: Path
     files: list[str] = field(default_factory=list)
     stripped: list[str] = field(default_factory=list)
+    #: Forms whose UI was regenerated with direct event wiring.
+    compiled: list[str] = field(default_factory=list)
 
 
 def entry_source(package: str, name: str) -> str:
@@ -87,8 +92,12 @@ def strip_dev_hooks(source: str) -> tuple[str, bool]:
     return "".join(line for i, line in enumerate(lines, 1) if i not in drop), True
 
 
-def flatten(folder: ProjectFolder, build_dir: Path) -> FlattenResult:
-    """Copy the project's code into ``build_dir/src`` (replacing what was there) and write the entry script."""
+def flatten(folder: ProjectFolder, build_dir: Path, registry: WidgetRegistry | None = None) -> FlattenResult:
+    """Copy the project's code into ``build_dir/src`` (replacing what was there) and write the entry script.
+
+    With ``registry`` the UI and events modules are regenerated in export mode: every event is
+    wired straight to a compiled method, so no ``_tks_dispatch`` call is shipped.
+    """
     project = folder.project
     src = build_dir / "src"
     if src.exists():
@@ -110,6 +119,12 @@ def flatten(folder: ProjectFolder, build_dir: Path) -> FlattenResult:
             shutil.copytree(widgets, src, ignore=_COPY_IGNORE, dirs_exist_ok=True)
 
     ui_dir = src / project.package / "ui"
+    if registry is not None:
+        for fid in folder.forms:
+            ui_text, events_text, _problems = write_form_code(folder, registry, fid, export=True)
+            atomic_write_text(ui_dir / f"{ui_module(fid)}.py", ui_text)
+            atomic_write_text(ui_dir / f"{events_module(fid)}.py", events_text)
+            result.compiled.append(fid)
     for path in sorted(src.rglob("*.py")):
         rel = path.relative_to(src).as_posix()
         result.files.append(rel)
@@ -132,7 +147,7 @@ def verify(src: Path) -> list[str]:
     issues: list[str] = []
     for path in sorted(src.rglob("*.py")):
         rel = path.relative_to(src).as_posix()
-        is_ui = path.parent.name == "ui" and path.name.startswith("ui_")
+        is_ui = path.parent.name == "ui" and path.name.startswith(("ui_", "events_"))
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         except (SyntaxError, UnicodeDecodeError) as exc:
@@ -150,4 +165,6 @@ def verify(src: Path) -> list[str]:
                     issues.append(f"{rel}:{node.lineno}: imports {name}, which is not shipped")
             if is_ui and isinstance(node, ast.Name) and node.id in _DEV_ATTRS and isinstance(node.ctx, ast.Store):
                 issues.append(f"{rel}:{node.lineno}: dev hook {node.id} is still defined")
+            if is_ui and isinstance(node, ast.Attribute) and node.attr == "_tks_dispatch":
+                issues.append(f"{rel}:{node.lineno}: an event is still routed through _tks_dispatch")
     return issues

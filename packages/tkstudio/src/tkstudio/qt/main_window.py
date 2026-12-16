@@ -6,6 +6,7 @@ import dataclasses
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
@@ -27,9 +28,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..codegen import RenamePlan, ensure_support, generate_ui
+from ..codegen import RenamePlan, ensure_support
 from ..codegen.naming import logic_path
-from ..codegen.project import FileIO, sync_app_state
+from ..codegen.project import FileIO, sync_app_state, sync_events, write_form_code
 from ..design import ops
 from ..design.geometry import compare_geometry, parse_geometry
 from ..design.layout import DropTarget, LayoutEngine
@@ -59,6 +60,7 @@ from .problems import ProblemsPanel
 from .property_panel import PropertyPanel
 from .runner import RunnerController
 from .session import FormSession, ProjectSession
+from .sheet_panel import SheetPanel
 from .variables_panel import VariablesPanel
 from .wire_dialogs import EventChooserDialog, GeometryReportDialog
 
@@ -98,6 +100,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.problems = ProblemsPanel()
         self.output = OutputPanel()
         self.variables = VariablesPanel()
+        self.sheet = SheetPanel()
         self._init_build()
         palette_dock = self._dock(self.palette, "Palette", Qt.DockWidgetArea.LeftDockWidgetArea)
         tree_dock = self._dock(self.tree, "Object tree", Qt.DockWidgetArea.RightDockWidgetArea)
@@ -108,8 +111,11 @@ class MainWindow(BuildMixin, QMainWindow):
         variables_dock = self._dock(self.variables, "Variables", Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(problems_dock, output_dock)
         self.tabifyDockWidget(output_dock, imports_dock)
+        sheet_dock = self._dock(self.sheet, "Event sheet", Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(imports_dock, variables_dock)
+        self.tabifyDockWidget(variables_dock, sheet_dock)
         self.variables_dock = variables_dock
+        self.sheet_dock = sheet_dock
         problems_dock.raise_()
         self.output_dock = output_dock
         self.resizeDocks([palette_dock, props_dock], [200, 380], Qt.Orientation.Horizontal)
@@ -124,6 +130,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.output.location_activated.connect(lambda path, line: self.jump_to(Path(path), line))
         self.props.editor_mode_changed.connect(self.set_editor_mode)
         self.variables.handler_requested.connect(lambda fid, handler: self.open_handler(fid, handler))
+        self.sheet.convert_requested.connect(self.convert_row)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         self._problems_timer = QTimer(self)
@@ -421,6 +428,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.tree.set_session(None)
         self.props.set_session(None)
         self.variables.set_session(None)
+        self.sheet.set_session(None)
         self.variables.clear_live()
         self.views.clear()
         for pane in self.code_panes.values():
@@ -582,6 +590,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.tree.set_session(fs)
         self.props.set_session(fs)
         self.variables.set_session(fs)
+        self.sheet.set_session(fs)
         self._sync_actions()
         if fs is not None and self.preview_runner.is_active and fs.form_id != self.preview_form:
             self.reload_preview()
@@ -947,18 +956,69 @@ class MainWindow(BuildMixin, QMainWindow):
         self.bring_to_front()
         self.tabs.setCurrentWidget(self.views[fid])
         fs.select(node.uid)
-        event = None if msg.get("shift") else default_wire_event(fs.form, fs.registry, node)
+        event: Any = None if msg.get("shift") else default_wire_event(fs.form, fs.registry, node)
+        kind = "python"
         if event is None:
             event = self.choose_event(fs, node)
             if event is None:
                 return None
+            if isinstance(event, tuple):  # (kind, event) from the chooser
+                kind, event = event
+        elif node.events.get(event) is None:
+            # Plain Ctrl+click on an event handled only by the event sheet: show its row.
+            self.sheet.set_session(fs)
+            rows = self.sheet.rows_for(node.name, event)
+            if rows:
+                kind = "sheet"
+        if kind == "sheet":
+            self.wire_to_sheet(fid, node.uid, event)
+            return None
         return self.wire_to(fid, node.uid, event)
 
-    def _choose_event_dialog(self, fs: FormSession, node: WidgetNode) -> str | None:
+    def wire_to_sheet(self, fid: str, uid: str, event: str) -> str | None:
+        """Select the first event-sheet row for ``event`` on ``uid``, adding one if there is none."""
+        assert self.project is not None
+        fs = self.project.forms[fid]
+        node = fs.form.find(uid)
+        self.sheet.set_session(fs)
+        self.sheet_dock.show()
+        self.sheet_dock.raise_()
+        rows = self.sheet.rows_for(node.name, event)
+        if rows:
+            self.sheet.select(rows[0])
+            self.show_status(f"Event-sheet row for {node.name} {event}")
+            return rows[0]
+        trigger = (
+            {"kind": "form", "event": event} if node is fs.form.root else {"kind": "event", "uid": uid, "event": event}
+        )
+        rid = self.sheet.add_row(trigger)
+        if rid is not None:
+            self.save(restart=False)
+            self.show_status(f"Added an event-sheet row for {node.name} {event}; save to restart the app")
+        return rid
+
+    def convert_row(self, fid: str, row_id: str) -> tuple[str, Path, int] | None:
+        """Event sheet "To Python": write the row as a handler, disable the row and open the handler."""
+        if self.project is None:
+            return None
+        try:
+            handler, path, line = self.project.convert_row(fid, row_id)
+        except ValueError as exc:
+            self.show_status(f"Cannot convert the row: {exc}")
+            return None
+        self.save(restart=False)
+        self.jump_to(path, line)
+        self.show_status(f"Row {row_id} is now the Python handler {handler}; the row is disabled")
+        return handler, path, line
+
+    def _choose_event_dialog(self, fs: FormSession, node: WidgetNode) -> str | tuple[str, str] | None:
         dialog = EventChooserDialog(node.name, event_choices(fs.form, fs.registry, node), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
-        return dialog.chosen_event()
+        event = dialog.chosen_event()
+        if event is not None and dialog.sheet.isChecked():
+            return ("sheet", event)
+        return event
 
     def wire_to(self, fid: str, uid: str, event: str) -> WireTarget | None:
         """Bind ``event`` to its handler if it has none (and save), then open the handler."""
@@ -1125,9 +1185,10 @@ class MainWindow(BuildMixin, QMainWindow):
             return None
         try:
             sync_app_state(folder)
+            sync_events(folder, fid)
         except OSError as exc:
             self.show_status(f"Cannot write the app state module: {exc}")
-        return generate_ui(folder.project, form, self.project.registry, source=folder.form_paths[fid]).text
+        return write_form_code(folder, self.project.registry, fid)[0]
 
     def reload_preview(self) -> bool:
         """Rebuild the preview from the current form (the form in the active tab)."""

@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M6 (variables)
+## Status: M7 (event sheet)
 
 | Area | State |
 | --- | --- |
@@ -31,7 +31,9 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Build kit (source, spec, pinned requirements, build script) for the other OS | done |
 | Form and app variables (tk-backed or plain), `AppState` shared by every form as `self.app` | done |
 | `changed` handlers on variables (`on_<name>_changed`), Variables panel with live values during a run | done |
-| Event sheet (M7) | next |
+| Event sheet: trigger, conditions, actions rows; interpreted in dev, compiled to Python on export | done |
+| Event sheet in wire mode, convert a row to a Python handler | done |
+| Plot widget and custom widgets (M8) | next |
 
 ## Layout
 

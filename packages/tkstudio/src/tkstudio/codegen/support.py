@@ -16,7 +16,7 @@ from .uigen import with_header
 __all__ = ["SUPPORT_MODULES", "support_source"]
 
 #: Runtime support modules copied into every project, in this order.
-SUPPORT_MODULES = ("paths", "tkvars", "forms")
+SUPPORT_MODULES = ("paths", "tkvars", "sheet", "forms")
 
 
 def _split_module(source: str) -> tuple[list[ast.stmt], str]:
@@ -48,6 +48,8 @@ def _merge_imports(nodes: list[ast.stmt]) -> list[str]:
         if isinstance(node, ast.Import):
             plain.update(ast.unparse(ast.Import(names=[alias])) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                continue  # another support module: merged into the same file
             names = froms.setdefault("." * node.level + (node.module or ""), set())
             names.update(alias.name + (f" as {alias.asname}" if alias.asname else "") for alias in node.names)
     return sorted(plain) + [f"from {mod} import {', '.join(sorted(names))}" for mod, names in sorted(froms.items())]
