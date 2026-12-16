@@ -230,6 +230,8 @@ class BuildMixin:
             entry = lock.entry(module)
             if entry is not None:
                 entry.status = status
+            if status != "hidden" and module in lock.manual_include:
+                lock.manual_include.remove(module)  # no longer forced in by hand
 
         return self._edit_lock(change)
 

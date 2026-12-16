@@ -306,3 +306,11 @@ def test_probe_runs_in_a_python(tmp_path):
     assert not mods["surely_not_a_module_xyz"]["found"]
     assert "pytest" in mods["pytest"]["dists"]
     assert answer["dists"]["pytest"]["size"] > 0
+
+
+def test_manual_includes_show_as_hidden_rows(project):
+    previous = ImportsLock(manual_include=["xml.dom.minidom"])
+    result = track(project, builtin_registry(), _env({}), previous=previous, trace=set())
+    entry = result.lock.entry("xml.dom.minidom")
+    assert entry is not None and entry.status == "hidden" and entry.source == ["manual"]
+    assert "xml.dom.minidom" in result.lock.hiddenimports()

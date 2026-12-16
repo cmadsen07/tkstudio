@@ -237,6 +237,8 @@ def track(
     for entry in previous.modules:
         if "runtime" in entry.source and entry.name not in found and top_level(entry.name) not in local:
             add(entry.name, "runtime", "loaded at runtime in an earlier dev run")
+    for name in previous.manual_include:
+        add(name, "manual", "added by hand (Add hidden import)")
 
     # Classify.
     lock = ImportsLock(
@@ -272,7 +274,7 @@ def track(
         status = "auto"
         if prev is not None and prev.status != "auto":
             status = prev.status
-        elif name in hidden_by_design or sources == {"runtime"}:
+        elif name in hidden_by_design or sources == {"runtime"} or "manual" in sources:
             status = "hidden"
         if not sources:
             sources = {"manual"} if prev is None else set(prev.source) or {"manual"}

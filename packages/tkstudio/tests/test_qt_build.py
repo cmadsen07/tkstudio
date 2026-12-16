@@ -81,6 +81,13 @@ def test_lock_edits_from_the_panel(window, qapp):
     assert window.add_hidden_import(window.ask_hidden_import())
     assert load_lock(root).manual_include == ["some.dynamic.module"]
     assert not window.add_hidden_import("  ")
+    window.wait_for_imports()
+    assert window.imports_panel.row_of("some.dynamic.module") >= 0
+    # Setting it back to auto drops the hand-added include.
+    window.set_import_status("some.dynamic.module", "auto")
+    window.wait_for_imports()
+    assert load_lock(root).manual_include == []
+    assert load_lock(root).entry("some.dynamic.module") is None
 
     window.ask_multiline = lambda title, label, text: "PySide6\n\nIPython\n"
     assert window.edit_excludes()

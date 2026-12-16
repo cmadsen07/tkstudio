@@ -118,3 +118,38 @@ Leave the designer open; the milestone sections continue from here in order.
 | M4-32 | **Shift+F5** | App stops; Wire mode button stays un-pressed |
 | M4-33 | Close the designer and reopen with `tkstudio design $env:TEMP\tks-manual`. Check **Run** menu | `Wire with Ctrl+click` / `Alt+click` choice is remembered |
 | M4-34 | Standalone check, in PowerShell: `python -m tkstudio_runtime.run --project $env:TEMP\tks-manual --form main --mode wire` | The app opens; Ctrl+click on the button does nothing (no designer to tell) and does not press the button. Close it |
+
+## M5. Import tracking and export (new)
+
+Export downloads PyInstaller the first time, so this section needs an internet connection. The app name in these steps is `ManualTest` (from the project name `Manual Test`).
+
+### Imports panel and dev venv
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M5-1 **(quick)** | Click the **Imports** tab at the bottom (beside Problems and Output) | A table lists `tkinter` and `tkinter.ttk` (source `design`) and the standard-library modules the generated code uses (source `static`). The top line says **No dev venv yet: dev runs use TkStudio's own Python…**. `$env:TEMP\tks-manual\.tkstudio\imports.lock.json` exists |
+| M5-2 | Hover the `tkinter.ttk` row | Tooltip starts with `Why:` and names the widgets that need it, for example `btn_hello (ttk.Button) in form main` |
+| M5-3 **(quick)** | In `main.py` add `import requests` as the first line, **Ctrl+S** | Within a second or two the Imports table shows ⛔ `requests` as `unresolved` and a yellow banner says it is not installed. Problems has an error `module 'requests' is not installed…` at `main.py:1`; double-clicking it jumps to the line. (If `requests` happens to be installed in your `.venv`, use a package you don't have, such as `humanize`) |
+| M5-4 **(quick)** | Click **Install into dev venv** in the banner. The dialog suggests `requests`; click OK | Output shows `▶ Install requests`, then `Creating the dev venv in .tkstudio/venv-dev-windows`, pip output, and `■ Install requests: done`. The Imports row becomes `third-party`, distribution `requests`, a version and a size. The banner and the Problems error are gone. The top line says `Dev venv: .tkstudio/venv-dev-windows (Python 3.x)` |
+| M5-5 | **F5** | The Output line `▶ run main:` starts with `…\.tkstudio\venv-dev-windows\Scripts\python.exe`. The app works as before (the button prints `clicked`). Stop it with **Shift+F5** |
+| M5-6 | In `on_btn_hello_command` add `import importlib; importlib.import_module("calendar")`, **Ctrl+S**, F5, click the button, wait two seconds | Imports gets a row `calendar` (stdlib, source `runtime`, status `hidden`): it was only loaded dynamically, so it becomes a PyInstaller hidden import. `.tkstudio\trace\runtime.json` lists it. Stop the app |
+| M5-7 | Change the status of `tkinter.ttk` to `pinned`, then click **Refresh** | It stays `pinned`. Set it back to `auto` |
+| M5-8 | Click **Add hidden import…** and enter `xml.dom.minidom` | A row `xml.dom.minidom` appears with source `manual` and status `hidden`. Set its status to `auto`: the row disappears |
+| M5-9 | Click **Excludes…** | A dialog lists `PySide6`, `PyQt5`, `IPython`, matplotlib backends and so on, one per line. Press Cancel |
+| M5-10 | Open `.tkstudio\imports.lock.json` in an editor | It lists the modules sorted by name, `"distributions": {"requests": "<version>"}`, `"python": "3.x"`, and no line numbers or timestamps |
+
+### Export
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M5-11 **(quick)** | The toolbar's target selector shows **Windows**. **Build › Export…** (Ctrl+E) | A dialog: Target `Windows (this machine)`, Mode `One file`, console unticked, smoke test ticked, and a note that the result goes to `dist/windows/` |
+| M5-12 **(quick)** | Click **Export** | Output shows the steps `== Validate`, `== Flatten and verify`, `== Build venv` (the first time this downloads PyInstaller and `requests`; allow a minute or two), `== PyInstaller` with PyInstaller's log, then `== Smoke test`: the app window appears for about two seconds and closes by itself. It ends with `smoke test passed…` and `■ Export for Windows: done, dist/windows/ManualTest.exe (smoke test passed)` |
+| M5-13 **(quick)** | **Build › Open export folder**, open `windows`, double-click `ManualTest.exe` | The app opens on its own with no console window, looking like the F5 run. Close it. Note the exe size in Explorer (expect roughly 10–15 MB) |
+| M5-14 | **Build › Export again** (Ctrl+Shift+E) | Faster: Output says `build venv is up to date (lock unchanged)` |
+| M5-15 | **Export…**, choose **One folder**, tick **Show a console window** and **Also pack…**, Export | Result `dist\windows\ManualTest\ManualTest.exe` plus `dist\ManualTest-windows.zip`. Running that exe opens a console window as well, and clicking the button prints `clicked` in it. Reopen Export…: the dialog remembers One folder and console for Windows |
+| M5-16 | Set the toolbar target to **Linux**, then **Export…** | The dialog says `Linux (build kit)`, the smoke test box is greyed out, and the note explains the build kit. Export: `dist\linux-buildkit\` holds `build.sh`, `README.txt`, `ManualTest.spec`, `requirements.lock.txt`, `_tks_entry.py` and `src\`. Optional, if you have WSL with `python3-venv` and `python3-tk`: copy the folder there and run `sh build.sh`; it ends with `Build OK`. Set the target back to Windows |
+| M5-17 | In `main.py` add `import surely_not_a_real_module`, then **Ctrl+E** › Export | Output stops after `== Validate` with `Export stopped.`; Problems shows the unresolved-import error. Remove the line and save |
+| M5-18 | At the very end of `main.py` (outside the class) add `1/0`, Export | The build runs, then the smoke test fails: Output shows the `ZeroDivisionError` traceback and Problems shows `smoke test failed: ZeroDivisionError: division by zero`. Remove the line and save |
+| M5-19 | Delete the folder `.tkstudio\build\windows\venv`, Export, and while `== Build venv` is running choose **Build › Cancel build** | Output ends with `■ Export for Windows: cancelled` and Export is enabled again. (A pip process may finish in the background for a few seconds) |
+| M5-20 | In PowerShell: `tkstudio imports $env:TEMP\tks-manual`, then `tkstudio export $env:TEMP\tks-manual --mode onedir --no-smoke` | The first prints the module table and a summary line; the second prints the same steps as the designer and ends with `export ok` |
+| M5-21 | If Windows Defender or another antivirus warned about any exe in M5-12 to M5-15 | Report it with the mode (one file or one folder) |
