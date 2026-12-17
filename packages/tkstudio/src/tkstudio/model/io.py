@@ -19,6 +19,7 @@ from .errors import NotFoundError, SchemaError
 from .form import Form
 from .project import Project
 from .schema import load_form_dict, load_project_dict
+from .sheet import rows_from_dict, rows_to_dict, sheet_path
 from .validation import Problem, is_identifier, validate_project
 
 __all__ = [
@@ -183,6 +184,12 @@ class ProjectFolder:
                 raise SchemaError(f"form id {fid!r} is used by both {folder.form_paths[fid]} and {rel}")
             folder.forms[fid] = form
             folder.form_paths[fid] = str(_posix_rel(rel))
+            sheet_file = root / _posix_rel(sheet_path(rel))
+            if sheet_file.is_file():
+                try:
+                    form.sheet = rows_from_dict(read_json(sheet_file), sheet_path(rel))
+                except SchemaError as exc:
+                    raise SchemaError(str(exc), sheet_path(rel)) from None
             if form_migrated:
                 folder.migrated.add(fid)
         return folder
@@ -198,6 +205,9 @@ class ProjectFolder:
         targets = set(self.forms) if form_ids is None else set(form_ids)
         for fid in sorted(targets):
             atomic_write_text(self.form_file(fid), dump_json(self.forms[fid].to_dict()))
+            sheet_file = self.root / _posix_rel(sheet_path(self.form_paths[fid]))
+            if self.forms[fid].sheet or sheet_file.exists():
+                atomic_write_text(sheet_file, dump_json(rows_to_dict(self.forms[fid].sheet)))
         atomic_write_text(self.project_file, dump_json(self.project.to_dict()))
         self.migrated.clear()
 

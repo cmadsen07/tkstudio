@@ -41,11 +41,14 @@ class Stub:
     name: str
     params: tuple[str, ...] = ()
     doc: str = ""
+    #: Statements after the docstring (unindented; nested blocks indented by four spaces).
+    body: tuple[str, ...] = ()
 
     def source(self, indent: str = "    ", newline: str = "\n") -> str:
         params = ", ".join(("self", *self.params))
         doc = (self.doc or f"Handle {self.name}.").replace('"""', "'''").replace("\\", "\\\\")
-        return f'def {self.name}({params}):{newline}{indent}"""{doc}"""{newline}'
+        lines = "".join(f"{indent}{line.replace('    ', indent)}{newline}" for line in self.body)
+        return f'def {self.name}({params}):{newline}{indent}"""{doc}"""{newline}{lines}'
 
 
 @dataclass

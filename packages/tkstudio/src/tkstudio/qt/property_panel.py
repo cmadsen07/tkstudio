@@ -276,8 +276,17 @@ class PropertyPanel(QWidget):
                 f"resizable {axis}",
                 self._bind(f"form:resizable_{axis}", editor, lambda i=i: form.meta.resizable[i], set_res),
             )
-        kind = QLineEdit(meta.kind)
-        kind.setReadOnly(True)
+        if meta.id == s.project.folder.project.entry_form:
+            kind = QLineEdit(meta.kind)
+            kind.setReadOnly(True)
+            kind.setToolTip("The entry form is the app's main window (kind root)")
+        else:
+            kind = QComboBox()
+            kind.addItems(["toplevel", "dialog"])
+            kind.setCurrentText(meta.kind if meta.kind != "root" else "toplevel")
+            kind.setToolTip("dialog: modal, open_form() waits and returns its result; toplevel: a second window")
+            kind.currentTextChanged.connect(lambda v: v != form.meta.kind and s.push(SetFormMeta(form, "kind", v)))
+            self.editors["form:kind"] = kind
         g.addRow("kind", kind)
         theme = QComboBox()
         theme.addItems(TTK_THEMES)
@@ -500,11 +509,16 @@ class PropertyPanel(QWidget):
             for pd in props:
                 if pd.name == "page":
                     continue
-                variables = (
-                    [v.name for v in s.form.variables if not pd.var_types or v.type in pd.var_types]
-                    if pd.type == "variable"
-                    else None
-                )
+                variables = None
+                if pd.type == "variable":
+                    own = {v.name for v in s.form.variables}
+                    variables = [
+                        v.name for v in s.form.variables if v.tk and (not pd.var_types or v.type in pd.var_types)
+                    ] + [
+                        v.name
+                        for v in s.project.folder.project.app_variables
+                        if v.tk and v.name not in own and (not pd.var_types or v.type in pd.var_types)
+                    ]
                 editor = editor_for(pd, variables=variables, root=root)
                 if isinstance(editor, VariableEditor):
                     editor.new_requested.connect(lambda pd=pd: self._new_variable(node, pd))

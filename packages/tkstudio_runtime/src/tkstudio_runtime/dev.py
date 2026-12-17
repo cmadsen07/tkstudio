@@ -29,7 +29,9 @@ from typing import Any
 from .client import IpcClient
 from .errors import ErrorReporter
 from .project import ProjectInfo
+from .sheet.interp import SheetInterpreter
 from .trace import ImportTracer
+from .varwatch import VarWatch
 from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode, shown
 
 __all__ = ["DevRun", "find_form_class", "parse_position"]
@@ -111,6 +113,14 @@ class DevRun:
         self.preview_select = PreviewSelect(self.index, self.send) if mode == "preview" else None
         #: Run and wire modes report modules the app loads (import tracking).
         self.tracer = ImportTracer(ignore=(info.package, "tkstudio_runtime")) if mode != "preview" else None
+        #: Run and wire modes interpret event sheets from forms/<id>.events.json.
+        self.sheets = SheetInterpreter(
+            info.sheet_file,
+            {fid: (info.logic_module(fid), cls) for fid, cls in info.forms.items()},
+            self._sheet_problem,
+        )
+        #: Run and wire modes report variable values (Variables panel).
+        self.varwatch = VarWatch(self.send) if mode != "preview" and client is not None else None
 
     # ------------------------------------------------------------ messaging
 
@@ -149,6 +159,8 @@ class DevRun:
         if self._tick % POSITION_EVERY == 0:
             self._report_position()
             self.highlight.refresh()
+            if self.varwatch is not None:
+                self.varwatch.poll()
             self.report_imports()
         if self.root is not None:
             root.after(PUMP_MS, self._pump)
@@ -191,6 +203,8 @@ class DevRun:
     def on_form_built(self, form: Any) -> None:
         """``FormBase._tks_built`` hook: index the form's widgets and add the mode's bindtags."""
         self.index.add_form(form)
+        if self.varwatch is not None:
+            self.varwatch.add_form(form)
         master = getattr(form, "master", None)
         if not isinstance(master, tk.Misc):
             return
@@ -200,9 +214,17 @@ class DevRun:
             self.preview_select.install(master)
 
     def hook_forms(self, base: type) -> None:
-        """Have ``base`` (a project's ``FormBase``) report every form it builds."""
+        """Have ``base`` (a project's ``FormBase``) report every form it builds, and run event sheets."""
         base._tks_build_hook = self.on_form_built  # type: ignore[attr-defined]
         self._restore.append(lambda: setattr(base, "_tks_build_hook", None))
+        if self.mode in ("run", "wire"):
+            base._tks_dispatch_hook = self.sheets.dispatch  # type: ignore[attr-defined]
+            self._restore.append(lambda: setattr(base, "_tks_dispatch_hook", None))
+
+    def _sheet_problem(self, form: str, row: str, message: str) -> None:
+        text = f"event sheet of form {form!r}, row {row}: {message}; the row is skipped"
+        print(f"tkstudio_runtime: {text}", file=sys.stderr)
+        self.log(text, "warning")
 
     def set_highlight(self, uid: str | None) -> bool:
         """Outline the widget ``uid`` (``None`` clears). Returns whether it is shown."""
@@ -221,6 +243,8 @@ class DevRun:
         # Drop every reference to the window's widgets, so nothing keeps the Tk
         # interpreter alive until a garbage collection in some other thread.
         self.index.clear()
+        if self.varwatch is not None:
+            self.varwatch.clear()
         self.highlight.forget()
         if self.wire is not None:
             self.wire.hover.forget()

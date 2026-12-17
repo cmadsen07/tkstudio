@@ -6,6 +6,7 @@ import dataclasses
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
@@ -27,9 +28,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..codegen import RenamePlan, ensure_support, generate_ui
+from ..codegen import RenamePlan, ensure_support
 from ..codegen.naming import logic_path
-from ..codegen.project import FileIO
+from ..codegen.project import FileIO, sync_app_state, sync_events, sync_vendored, write_form_code
 from ..design import ops
 from ..design.geometry import compare_geometry, parse_geometry
 from ..design.layout import DropTarget, LayoutEngine
@@ -51,7 +52,7 @@ from .build import IMPORT_PROBLEM_CODES, BuildMixin
 from .canvas import FormView
 from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
-from .new_project import NewProjectDialog
+from .new_project import NewFormDialog, NewProjectDialog
 from .object_tree import ObjectTree
 from .output import OutputPanel
 from .palette import MENUBAR_TYPE, Palette
@@ -59,6 +60,8 @@ from .problems import ProblemsPanel
 from .property_panel import PropertyPanel
 from .runner import RunnerController
 from .session import FormSession, ProjectSession
+from .sheet_panel import SheetPanel
+from .variables_panel import VariablesPanel
 from .wire_dialogs import EventChooserDialog, GeometryReportDialog
 
 __all__ = ["CLIPBOARD_MIME", "MainWindow"]
@@ -96,6 +99,8 @@ class MainWindow(BuildMixin, QMainWindow):
         self.props = PropertyPanel()
         self.problems = ProblemsPanel()
         self.output = OutputPanel()
+        self.variables = VariablesPanel()
+        self.sheet = SheetPanel()
         self._init_build()
         palette_dock = self._dock(self.palette, "Palette", Qt.DockWidgetArea.LeftDockWidgetArea)
         tree_dock = self._dock(self.tree, "Object tree", Qt.DockWidgetArea.RightDockWidgetArea)
@@ -103,8 +108,14 @@ class MainWindow(BuildMixin, QMainWindow):
         problems_dock = self._dock(self.problems, "Problems", Qt.DockWidgetArea.BottomDockWidgetArea)
         output_dock = self._dock(self.output, "Output", Qt.DockWidgetArea.BottomDockWidgetArea)
         imports_dock = self._dock(self.imports_panel, "Imports", Qt.DockWidgetArea.BottomDockWidgetArea)
+        variables_dock = self._dock(self.variables, "Variables", Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(problems_dock, output_dock)
         self.tabifyDockWidget(output_dock, imports_dock)
+        sheet_dock = self._dock(self.sheet, "Event sheet", Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.tabifyDockWidget(imports_dock, variables_dock)
+        self.tabifyDockWidget(variables_dock, sheet_dock)
+        self.variables_dock = variables_dock
+        self.sheet_dock = sheet_dock
         problems_dock.raise_()
         self.output_dock = output_dock
         self.resizeDocks([palette_dock, props_dock], [200, 380], Qt.Orientation.Horizontal)
@@ -118,6 +129,8 @@ class MainWindow(BuildMixin, QMainWindow):
         self.problems.activated_other.connect(self._on_problem_other)
         self.output.location_activated.connect(lambda path, line: self.jump_to(Path(path), line))
         self.props.editor_mode_changed.connect(self.set_editor_mode)
+        self.variables.handler_requested.connect(lambda fid, handler: self.open_handler(fid, handler))
+        self.sheet.convert_requested.connect(self.convert_row)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         self._problems_timer = QTimer(self)
@@ -208,6 +221,18 @@ class MainWindow(BuildMixin, QMainWindow):
         self.a_select_parent = self._act("Select &parent", self.select_parent, "Ctrl+Up")
         self.a_rename = self._act("&Rename", self.rename_selected, "F2")
         self.a_menubar = self._act("Edit &menubar…", self.edit_menubar)
+        self.a_new_form = self._act("New form…", self.new_form, "Ctrl+Shift+N", "Add a window or dialog to the project")
+        self.a_remove_form = self._act(
+            "Remove form…", self.remove_form, tip="Take the current form out of the project (files stay on disk)"
+        )
+        self.a_custom_folder = self._act(
+            "Add custom widget folder…",
+            self.add_custom_widget_folder,
+            tip="A folder of *.widget.json descriptors and their Python modules",
+        )
+        self.a_reload_widgets = self._act(
+            "Reload custom widgets", self.reload_custom_widgets, tip="Read the *.widget.json descriptors again"
+        )
         self.a_prune = self._act("Prune empty rows and columns", self.prune)
         self.a_prune_on_save = QAction("Prune empty trailing rows/columns on save", self)
         self.a_prune_on_save.setCheckable(True)
@@ -277,6 +302,12 @@ class MainWindow(BuildMixin, QMainWindow):
             "&Cancel build", self.cancel_job, tip="Stop the running venv, install or export step"
         )
         self.a_open_dist = self._act("Open e&xport folder", self.open_export_folder)
+        self.a_export_settings = self._act(
+            "Export settings…", self.export_settings, tip="Icon, splash image, version info and data files per target"
+        )
+        self.a_size_report = self._act(
+            "Size report…", self.size_report, tip="What is in the last build and why its size changed"
+        )
         self.a_refresh_imports = self._act(
             "&Refresh imports", self.refresh_imports, tip="Scan the code again and update imports.lock.json"
         )
@@ -313,7 +344,11 @@ class MainWindow(BuildMixin, QMainWindow):
         e.addSeparator()
         e.addActions([self.a_select_parent, self.a_rename])
         f = mb.addMenu("F&orm")
+        f.addActions([self.a_new_form, self.a_remove_form])
+        f.addSeparator()
         f.addAction(self.a_menubar)
+        f.addSeparator()
+        f.addActions([self.a_custom_folder, self.a_reload_widgets])
         f.addSeparator()
         f.addActions([self.a_prune, self.a_prune_on_save])
         c = mb.addMenu("&Code")
@@ -336,6 +371,8 @@ class MainWindow(BuildMixin, QMainWindow):
         r.addAction(self.a_clear_output)
         b = mb.addMenu("&Build")
         b.addActions([self.a_export, self.a_export_again, self.a_cancel_job])
+        b.addSeparator()
+        b.addActions([self.a_export_settings, self.a_size_report])
         b.addSeparator()
         b.addActions([self.a_refresh_imports, self.a_dev_venv])
         b.addSeparator()
@@ -380,19 +417,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.tabs.blockSignals(True)
         self.tabs.clear()
         for fid, fs in session.forms.items():
-            view = FormView(fs)
-            view.status.connect(self.show_status)
-            fs.error.connect(self.show_status)
-            fs.changed.connect(self._schedule_problems)
-            fs.changed.connect(lambda fid=fid: self._form_changed(fid))
-            fs.changed.connect(self._sync_actions)
-            fs.selection_changed.connect(self._sync_actions)
-            fs.selection_changed.connect(lambda fid=fid: self._send_highlight(fid))
-            fs.bridge.changed.connect(self._sync_actions)
-            fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
-            self.views[fid] = view
-            index = self.tabs.addTab(view, f"{fs.form.meta.class_name} ({fid})")
-            self._unclosable(index)
+            self._add_form_view(fid, fs)
         self.tabs.blockSignals(False)
         session.dirty_changed.connect(lambda _d: self._update_title())
         index = (
@@ -407,6 +432,73 @@ class MainWindow(BuildMixin, QMainWindow):
         self.update_problems()
         self._update_title()
 
+    def _add_form_view(self, fid: str, fs: FormSession) -> FormView:
+        """A canvas tab for the form, placed after the other form tabs (code tabs come last)."""
+        view = FormView(fs)
+        view.status.connect(self.show_status)
+        fs.error.connect(self.show_status)
+        fs.changed.connect(self._schedule_problems)
+        fs.changed.connect(lambda fid=fid: self._form_changed(fid))
+        fs.changed.connect(self._sync_actions)
+        fs.selection_changed.connect(self._sync_actions)
+        fs.selection_changed.connect(lambda fid=fid: self._send_highlight(fid))
+        fs.bridge.changed.connect(self._sync_actions)
+        fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
+        index = self.tabs.insertTab(len(self.views), view, f"{fs.form.meta.class_name} ({fid})")
+        self.views[fid] = view
+        self._unclosable(index)
+        return view
+
+    def new_form(self, spec: tuple[str, str, str, str] | None = None) -> str | None:
+        """Add a form (``spec`` = id, class name, kind, title; asks when ``None``). Returns its id."""
+        if self.project is None:
+            return None
+        if spec is None:
+            dialog = NewFormDialog(set(self.project.forms), self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            spec = dialog.value()
+        fid, class_name, kind, title = spec
+        try:
+            fs = self.project.add_form(fid, class_name, kind, title)
+        except ValueError as exc:
+            self.show_status(f"Cannot add the form: {exc}")
+            return None
+        view = self._add_form_view(fid, fs)
+        self.tabs.setCurrentWidget(view)
+        self._update_title()
+        self.update_problems()
+        self.show_status(f"Added form {fid} ({kind}); save to create logic/{fid}.py")
+        return fid
+
+    def remove_form(self, fid: str | None = None, confirm: bool = True) -> bool:
+        """Take a form out of the project. Its form file and code stay on disk."""
+        if self.project is None:
+            return False
+        fid = fid or (self.current.form_id if self.current is not None else None)
+        if fid is None or fid not in self.project.forms:
+            return False
+        if fid == self.project.folder.project.entry_form:
+            self.show_status("The entry form cannot be removed")
+            return False
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "Remove form",
+                f"Remove form {fid} from the project?\n\nIts form file and Python files stay on disk; "
+                "you can delete them yourself.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        view = self.views.pop(fid)
+        self.tabs.removeTab(self.tabs.indexOf(view))
+        view.deleteLater()
+        self.project.remove_form(fid)
+        self._update_title()
+        self.update_problems()
+        self.show_status(f"Removed form {fid} from the project (files kept)")
+        return True
+
     def _teardown(self) -> None:
         self.stop_runners(wait=True)
         self._build_teardown()
@@ -414,6 +506,9 @@ class MainWindow(BuildMixin, QMainWindow):
         self.preview_problems = []
         self.tree.set_session(None)
         self.props.set_session(None)
+        self.variables.set_session(None)
+        self.sheet.set_session(None)
+        self.variables.clear_live()
         self.views.clear()
         for pane in self.code_panes.values():
             pane.deleteLater()
@@ -573,6 +668,8 @@ class MainWindow(BuildMixin, QMainWindow):
         fs = self.current
         self.tree.set_session(fs)
         self.props.set_session(fs)
+        self.variables.set_session(fs)
+        self.sheet.set_session(fs)
         self._sync_actions()
         if fs is not None and self.preview_runner.is_active and fs.form_id != self.preview_form:
             self.reload_preview()
@@ -609,6 +706,8 @@ class MainWindow(BuildMixin, QMainWindow):
             act.setEnabled(self.project is not None and not busy)
         self.a_refresh_imports.setEnabled(self.project is not None)
         self.a_open_dist.setEnabled(self.project is not None)
+        self.a_export_settings.setEnabled(self.project is not None)
+        self.a_size_report.setEnabled(self.project is not None)
         self.a_cancel_job.setEnabled(busy)
         self._update_status()
 
@@ -765,6 +864,48 @@ class MainWindow(BuildMixin, QMainWindow):
             count = fs.run(ops.prune_tracks, fs.stack, fs.form, fs.registry) or 0
             self.show_status(f"Removed {count} empty row(s)/column(s)")
 
+    def reload_custom_widgets(self) -> int:
+        """Re-read the custom widget descriptors; returns how many custom types are known."""
+        if self.project is None:
+            return 0
+        from ..widgets.custom import folder_registry
+
+        registry = folder_registry(self.project.folder)
+        self.project.registry = registry
+        for fs in self.project.forms.values():
+            fs.changed.emit()
+        self.palette.registry = registry
+        self.palette.populate(self.palette.search.text())
+        self.update_problems()
+        count = len(registry.by_category().get("Custom", []))
+        bad = len(registry.problems)
+        self.show_status(
+            f"{count} custom widget type(s) loaded" + (f", {bad} with problems (see Problems)" if bad else "")
+        )
+        return count
+
+    def add_custom_widget_folder(self, path: str | None = None) -> bool:
+        """Add a folder inside the project to the custom widget folders, then reload."""
+        if self.project is None:
+            return False
+        root = self.project.folder.root
+        if path is None:
+            path = QFileDialog.getExistingDirectory(self, "Custom widget folder", str(root))
+            if not path:
+                return False
+        try:
+            rel = Path(path).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            self.show_status("The custom widget folder must be inside the project folder")
+            return False
+        folders = self.project.folder.project.custom_widgets
+        if rel not in folders:
+            folders.append(rel)
+            self.project.mark_settings_dirty()
+            self._update_title()
+        self.reload_custom_widgets()
+        return True
+
     def set_theme(self, theme: str) -> None:
         if self.project is None or self.project.folder.project.ttk_theme == theme:
             return
@@ -813,6 +954,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.update_problems()
         self.output.root = self.project.folder.root
         config = self._run_config(self.project.folder.project.entry_form, mode)
+        self.variables.clear_live()
         self.app_runner.restart(config)
         self._watch_code()
         self._sync_actions()
@@ -867,6 +1009,8 @@ class MainWindow(BuildMixin, QMainWindow):
         kind = msg["type"]
         if kind == "log":
             self.output.append_text(f"{msg['text']}\n", "info")
+        elif kind == "var.changed" and runner is self.app_runner:
+            self.variables.on_var_changed(msg)
         elif kind == "imports.trace" and runner is self.app_runner:
             self.on_imports_trace(list(msg.get("modules") or []))
         elif kind == "wire.pick" and runner is self.app_runner:
@@ -935,18 +1079,69 @@ class MainWindow(BuildMixin, QMainWindow):
         self.bring_to_front()
         self.tabs.setCurrentWidget(self.views[fid])
         fs.select(node.uid)
-        event = None if msg.get("shift") else default_wire_event(fs.form, fs.registry, node)
+        event: Any = None if msg.get("shift") else default_wire_event(fs.form, fs.registry, node)
+        kind = "python"
         if event is None:
             event = self.choose_event(fs, node)
             if event is None:
                 return None
+            if isinstance(event, tuple):  # (kind, event) from the chooser
+                kind, event = event
+        elif node.events.get(event) is None:
+            # Plain Ctrl+click on an event handled only by the event sheet: show its row.
+            self.sheet.set_session(fs)
+            rows = self.sheet.rows_for(node.name, event)
+            if rows:
+                kind = "sheet"
+        if kind == "sheet":
+            self.wire_to_sheet(fid, node.uid, event)
+            return None
         return self.wire_to(fid, node.uid, event)
 
-    def _choose_event_dialog(self, fs: FormSession, node: WidgetNode) -> str | None:
+    def wire_to_sheet(self, fid: str, uid: str, event: str) -> str | None:
+        """Select the first event-sheet row for ``event`` on ``uid``, adding one if there is none."""
+        assert self.project is not None
+        fs = self.project.forms[fid]
+        node = fs.form.find(uid)
+        self.sheet.set_session(fs)
+        self.sheet_dock.show()
+        self.sheet_dock.raise_()
+        rows = self.sheet.rows_for(node.name, event)
+        if rows:
+            self.sheet.select(rows[0])
+            self.show_status(f"Event-sheet row for {node.name} {event}")
+            return rows[0]
+        trigger = (
+            {"kind": "form", "event": event} if node is fs.form.root else {"kind": "event", "uid": uid, "event": event}
+        )
+        rid = self.sheet.add_row(trigger)
+        if rid is not None:
+            self.save(restart=False)
+            self.show_status(f"Added an event-sheet row for {node.name} {event}; save to restart the app")
+        return rid
+
+    def convert_row(self, fid: str, row_id: str) -> tuple[str, Path, int] | None:
+        """Event sheet "To Python": write the row as a handler, disable the row and open the handler."""
+        if self.project is None:
+            return None
+        try:
+            handler, path, line = self.project.convert_row(fid, row_id)
+        except ValueError as exc:
+            self.show_status(f"Cannot convert the row: {exc}")
+            return None
+        self.save(restart=False)
+        self.jump_to(path, line)
+        self.show_status(f"Row {row_id} is now the Python handler {handler}; the row is disabled")
+        return handler, path, line
+
+    def _choose_event_dialog(self, fs: FormSession, node: WidgetNode) -> str | tuple[str, str] | None:
         dialog = EventChooserDialog(node.name, event_choices(fs.form, fs.registry, node), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
-        return dialog.chosen_event()
+        event = dialog.chosen_event()
+        if event is not None and dialog.sheet.isChecked():
+            return ("sheet", event)
+        return event
 
     def wire_to(self, fid: str, uid: str, event: str) -> WireTarget | None:
         """Bind ``event`` to its handler if it has none (and save), then open the handler."""
@@ -1111,7 +1306,13 @@ class MainWindow(BuildMixin, QMainWindow):
         form = folder.forms[fid]
         if has_errors(validate_form(form)):
             return None
-        return generate_ui(folder.project, form, self.project.registry, source=folder.form_paths[fid]).text
+        try:
+            sync_app_state(folder)
+            sync_events(folder, fid)
+            sync_vendored(folder, self.project.registry)
+        except OSError as exc:
+            self.show_status(f"Cannot write the app state module: {exc}")
+        return write_form_code(folder, self.project.registry, fid)[0]
 
     def reload_preview(self) -> bool:
         """Rebuild the preview from the current form (the form in the active tab)."""

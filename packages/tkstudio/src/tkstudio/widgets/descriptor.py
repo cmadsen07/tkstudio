@@ -195,6 +195,8 @@ class WidgetRegistry:
 
     def __init__(self, descriptors: Iterable[WidgetDescriptor] = ()) -> None:
         self._by_id: dict[str, WidgetDescriptor] = {}
+        #: (descriptor file, message) for custom widgets that could not be loaded.
+        self.problems: list[tuple[str, str]] = []
         for desc in descriptors:
             self.register(desc)
 

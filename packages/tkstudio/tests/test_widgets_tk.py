@@ -11,6 +11,8 @@ import pytest
 
 from tkstudio.widgets import BUILTIN_DESCRIPTORS
 
+TK_DESCRIPTORS = [d for d in BUILTIN_DESCRIPTORS if d.category in ("tk", "ttk")]
+
 tkinter = pytest.importorskip("tkinter")
 
 
@@ -46,7 +48,7 @@ def _same(tk_value, default):
     return str(tk_value) == str(default)
 
 
-@pytest.mark.parametrize("desc", BUILTIN_DESCRIPTORS, ids=lambda d: d.type_id)
+@pytest.mark.parametrize("desc", TK_DESCRIPTORS, ids=lambda d: d.type_id)
 def test_descriptor_matches_tk(root, desc):
     widget = _cls(desc)(root)
     try:

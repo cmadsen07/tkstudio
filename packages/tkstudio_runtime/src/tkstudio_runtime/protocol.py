@@ -49,7 +49,7 @@ MESSAGE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "error": ("r2d", ("traceback", "file", "line")),  # also "message"; file/line may be null
     "window": ("r2d", ("x", "y")),  # top-level window position, so a restart reopens it there
     "log": ("r2d", ("level", "text")),
-    "var.changed": ("r2d", ("name", "value")),
+    "var.changed": ("r2d", ("name", "value")),  # also "form" (form id, "" for app) and "scope" (form|app)
     "imports.trace": ("r2d", ("modules",)),
     "shutdown": ("d2r", ()),
 }

@@ -14,13 +14,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
 from ..model.validation import is_identifier
 from .property_panel import TTK_THEMES
 
-__all__ = ["NewProjectDialog", "package_from_name"]
+__all__ = ["NewFormDialog", "NewProjectDialog", "package_from_name"]
 
 
 def package_from_name(name: str) -> str:
@@ -87,4 +88,66 @@ class NewProjectDialog(QDialog):
         message = self.check()
         self.error.setText(message)
         if not message:
+            self.accept()
+
+
+class NewFormDialog(QDialog):
+    """Id, class name, kind and title of a new form."""
+
+    def __init__(self, existing: set[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("New form")
+        self.existing = existing
+        self.ident = QLineEdit()
+        self.ident.setPlaceholderText("settings")
+        self.class_name = QLineEdit()
+        self.class_name.setPlaceholderText("SettingsDialog")
+        self.kind = QComboBox()
+        self.kind.addItem("Dialog (modal, returns a result)", "dialog")
+        self.kind.addItem("Window (opens beside the main window)", "toplevel")
+        self.title = QLineEdit()
+        self.message = QLabel()
+        self.message.setStyleSheet("color: #b00020")
+        self.ident.textChanged.connect(self._suggest)
+        self.kind.currentIndexChanged.connect(self._suggest)
+        form = QFormLayout()
+        form.addRow("Form id", self.ident)
+        form.addRow("Class name", self.class_name)
+        form.addRow("Kind", self.kind)
+        form.addRow("Window title", self.title)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self._accept)
+        self.buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.message)
+        layout.addWidget(self.buttons)
+        self._suggested = ""
+
+    def _suggest(self) -> None:
+        fid = self.ident.text().strip()
+        suffix = "Dialog" if self.kind.currentData() == "dialog" else "Window"
+        guess = "".join(part.capitalize() for part in fid.split("_")) + suffix if fid else ""
+        if self.class_name.text() in ("", self._suggested):
+            self.class_name.setText(guess)
+        self._suggested = guess
+
+    def problem(self) -> str:
+        fid, cls = self.ident.text().strip(), self.class_name.text().strip()
+        if not is_identifier(fid) or fid != fid.lower():
+            return "The form id must be a lowercase Python identifier, for example settings"
+        if fid in self.existing:
+            return f"There is already a form {fid!r}"
+        if not is_identifier(cls) or not cls[:1].isupper():
+            return "The class name must be a Python identifier starting with a capital letter"
+        return ""
+
+    def value(self) -> tuple[str, str, str, str]:
+        fid = self.ident.text().strip()
+        return fid, self.class_name.text().strip(), str(self.kind.currentData()), self.title.text().strip() or fid
+
+    def _accept(self) -> None:
+        problem = self.problem()
+        self.message.setText(problem)
+        if not problem:
             self.accept()

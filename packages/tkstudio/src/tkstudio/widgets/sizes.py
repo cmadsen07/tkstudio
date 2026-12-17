@@ -179,6 +179,8 @@ def natural_size(desc: WidgetDescriptor, props: dict[str, Any], metrics: Metrics
         w = max(ncols, 1) * 200
         h = _int(props, "height", 10) * 20 + (m.line_height + 8 if "headings" in show else 0)
         return (w + pad_w + sx, h + pad_h + sy)
+    if kind == "plot":
+        return (_int(props, "width", 480), _int(props, "height", 320) + (36 if props.get("toolbar") else 0))
     hint_w, hint_h = desc.size_hint
     if text and hint_w == 0:
         return (text_w + 16, max(hint_h, text_h + 8))

@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M5 (import tracking and export)
+## Status: M10 (export polish). All v1 milestones are in.
 
 | Area | State |
 | --- | --- |
@@ -29,7 +29,15 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Dev venv per project (`.tkstudio/venv-dev-<os>`), install missing packages from the Imports panel | done |
 | Export: flatten, verify, build venv (uv or venv + pip), PyInstaller spec, one-file or one-folder, smoke test | done |
 | Build kit (source, spec, pinned requirements, build script) for the other OS | done |
-| Variables (M6) | next |
+| Form and app variables (tk-backed or plain), `AppState` shared by every form as `self.app` | done |
+| `changed` handlers on variables (`on_<name>_changed`), Variables panel with live values during a run | done |
+| Event sheet: trigger, conditions, actions rows; interpreted in dev, compiled to Python on export | done |
+| Event sheet in wire mode, convert a row to a Python handler | done |
+| Plot widget (matplotlib TkAgg) with subplots, labels, grid, log axes and toolbar; vendored only when used | done |
+| Custom widgets from `*.widget.json` descriptors in project folders (palette group Custom) | done |
+| Several forms: Toplevel windows and modal dialogs, `open_form()` / `close_form(result)`, sheet actions Open form and Close this form | done |
+| Export settings dialog: icon, splash image, Windows version info, data files per target | done |
+| Size report per package, build history with the reasons a build grew or shrank, safe mode | done |
 
 ## Layout
 
