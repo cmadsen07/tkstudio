@@ -1,6 +1,6 @@
 """How the designer starts ``python -m tkstudio_runtime.run`` for a project.
 
-The runner uses the project's dev venv (``.tkstudio/venv``) when it exists,
+The runner uses the project's dev venv (``.tkstudio/venv-dev-<os>``) when it exists,
 and otherwise the designer's own interpreter. Either way the installed
 ``tkstudio_runtime`` sources are put first on ``PYTHONPATH``: the runtime is
 standard library only, so any Python 3.11+ can import it, and the designer
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +19,8 @@ from typing import Any
 import tkstudio_runtime
 from tkstudio_runtime.protocol import ENV_PORT, ENV_TOKEN
 
+from ..export.venv import DEV_VENV
+from ..export.venv import dev_python as _dev_python
 from ..model.validation import ERROR, Problem
 
 __all__ = [
@@ -32,9 +33,6 @@ __all__ = [
     "runtime_problem",
     "runtime_src_dir",
 ]
-
-#: The project's dev venv, relative to the project folder.
-DEV_VENV = ".tkstudio/venv"
 
 
 @dataclass(frozen=True)
@@ -50,16 +48,11 @@ class RunConfig:
     wire_modifier: str = "Control"
 
 
-def _venv_python(venv: Path) -> Path:
-    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-
-
 def dev_python(root: Path) -> Path:
     """The interpreter dev runs use: the project's dev venv if present, else the designer's own Python."""
-    candidate = _venv_python(Path(root) / DEV_VENV)
-    if candidate.is_file():
-        return candidate
-    return Path(sys.executable)
+    python = _dev_python(root)
+    assert python is not None
+    return python
 
 
 def runtime_src_dir() -> Path:

@@ -11,7 +11,6 @@ from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPointF, Q
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QDockWidget,
@@ -48,6 +47,7 @@ from ..runner import (
     runtime_problem,
     wire_target,
 )
+from .build import IMPORT_PROBLEM_CODES, BuildMixin
 from .canvas import FormView
 from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
@@ -71,7 +71,7 @@ OWN_WRITE_GRACE_S = 1.5
 WIRE_MODIFIERS = {"Control": "Ctrl", "Alt": "Alt"}
 
 
-class MainWindow(QMainWindow):
+class MainWindow(BuildMixin, QMainWindow):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.settings = settings or QSettings("TkStudio", "TkStudio")
@@ -96,12 +96,15 @@ class MainWindow(QMainWindow):
         self.props = PropertyPanel()
         self.problems = ProblemsPanel()
         self.output = OutputPanel()
+        self._init_build()
         palette_dock = self._dock(self.palette, "Palette", Qt.DockWidgetArea.LeftDockWidgetArea)
         tree_dock = self._dock(self.tree, "Object tree", Qt.DockWidgetArea.RightDockWidgetArea)
         props_dock = self._dock(self.props, "Properties", Qt.DockWidgetArea.RightDockWidgetArea)
         problems_dock = self._dock(self.problems, "Problems", Qt.DockWidgetArea.BottomDockWidgetArea)
         output_dock = self._dock(self.output, "Output", Qt.DockWidgetArea.BottomDockWidgetArea)
+        imports_dock = self._dock(self.imports_panel, "Imports", Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(problems_dock, output_dock)
+        self.tabifyDockWidget(output_dock, imports_dock)
         problems_dock.raise_()
         self.output_dock = output_dock
         self.resizeDocks([palette_dock, props_dock], [200, 380], Qt.Orientation.Horizontal)
@@ -112,6 +115,7 @@ class MainWindow(QMainWindow):
         self.props.theme_changed.connect(self.set_theme)
         self.problems.activated_problem.connect(self._goto_problem)
         self.problems.activated_code.connect(lambda rel, line: self.open_project_file(rel, line))
+        self.problems.activated_other.connect(self._on_problem_other)
         self.output.location_activated.connect(lambda path, line: self.jump_to(Path(path), line))
         self.props.editor_mode_changed.connect(self.set_editor_mode)
         self.tabs.currentChanged.connect(self._on_tab_changed)
@@ -257,14 +261,30 @@ class MainWindow(QMainWindow):
             "Ctrl+Shift+P",
             "Compare the canvas layout with the real tkinter preview, widget by widget",
         )
-        later = {
-            "export": ("Export…", "Ctrl+E", "M5"),
-        }
-        self.later_actions: dict[str, QAction] = {}
-        for key, (text, shortcut, milestone) in later.items():
-            act = self._act(text, lambda: None, shortcut, f"{text} arrives in milestone {milestone}")
-            act.setEnabled(False)
-            self.later_actions[key] = act
+        self.a_export = self._act(
+            "&Export…",
+            self.export_dialog,
+            "Ctrl+E",
+            "Save, then build an executable for the selected target (or a build kit for the other OS)",
+        )
+        self.a_export_again = self._act(
+            "Export &again",
+            self.export_again,
+            "Ctrl+Shift+E",
+            "Repeat the last export with the same options",
+        )
+        self.a_cancel_job = self._act(
+            "&Cancel build", self.cancel_job, tip="Stop the running venv, install or export step"
+        )
+        self.a_open_dist = self._act("Open e&xport folder", self.open_export_folder)
+        self.a_refresh_imports = self._act(
+            "&Refresh imports", self.refresh_imports, tip="Scan the code again and update imports.lock.json"
+        )
+        self.a_dev_venv = self._act(
+            "Create/update &dev venv",
+            lambda: self.update_dev_venv(),
+            tip="Create the project's dev venv and install the packages pinned in imports.lock.json",
+        )
         for act in (
             self.a_cut,
             self.a_copy,
@@ -314,8 +334,12 @@ class MainWindow(QMainWindow):
         r.addActions([self.a_preview, self.a_auto_refresh, self.a_compare])
         r.addSeparator()
         r.addAction(self.a_clear_output)
-        r.addSeparator()
-        r.addActions(list(self.later_actions.values()))
+        b = mb.addMenu("&Build")
+        b.addActions([self.a_export, self.a_export_again, self.a_cancel_job])
+        b.addSeparator()
+        b.addActions([self.a_refresh_imports, self.a_dev_venv])
+        b.addSeparator()
+        b.addAction(self.a_open_dist)
         h = mb.addMenu("&Help")
         h.addAction(self._act("About TkStudio", self._about))
 
@@ -327,11 +351,10 @@ class MainWindow(QMainWindow):
         tb.addActions([self.a_undo, self.a_redo])
         tb.addSeparator()
         tb.addActions([self.a_run, self.a_wire, self.a_stop, self.a_preview])
-        tb.addActions(list(self.later_actions.values()))
-        self.target = QComboBox()
-        self.target.addItems(["Windows", "Linux"])
-        self.target.setToolTip("Export target (export arrives in M5)")
+        tb.addSeparator()
+        self.target = self._build_target_selector()
         tb.addWidget(self.target)
+        tb.addAction(self.a_export)
 
     # ------------------------------------------------------------ project lifecycle
 
@@ -380,11 +403,13 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(index)
         self._on_tab_changed(index)
         self._add_recent(session.folder.project_file)
+        self._build_project_loaded()
         self.update_problems()
         self._update_title()
 
     def _teardown(self) -> None:
         self.stop_runners(wait=True)
+        self._build_teardown()
         self.runtime_problems = []
         self.preview_problems = []
         self.tree.set_session(None)
@@ -469,6 +494,7 @@ class MainWindow(QMainWindow):
         self.show_status(f"Saved {self.project.folder.project_file.name}: {report.summary()}")
         self._update_title()
         self.update_problems()
+        self.schedule_imports_refresh()
         if restart:
             self._after_save()
         return True
@@ -504,8 +530,16 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.jobs.busy:
+            answer = QMessageBox.question(
+                self, "Build running", f"“{self.jobs.job.title}” is still running. Cancel it and quit?"
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if self.maybe_save():
             self.stop_runners(wait=True)
+            self._build_teardown()
             event.accept()
         else:
             event.ignore()
@@ -570,6 +604,12 @@ class MainWindow(QMainWindow):
             self.a_wire.blockSignals(False)
         self.a_preview.setEnabled(self.project is not None)
         self.a_compare.setEnabled(self.project is not None)
+        busy = self.jobs.busy
+        for act in (self.a_export, self.a_export_again, self.a_dev_venv):
+            act.setEnabled(self.project is not None and not busy)
+        self.a_refresh_imports.setEnabled(self.project is not None)
+        self.a_open_dist.setEnabled(self.project is not None)
+        self.a_cancel_job.setEnabled(busy)
         self._update_status()
 
     def _update_title(self) -> None:
@@ -601,7 +641,20 @@ class MainWindow(QMainWindow):
 
     def update_problems(self) -> None:
         if self.project is not None:
-            self.problems.set_problems(self.project.problems() + self.runtime_problems + self.preview_problems)
+            self.problems.set_problems(
+                self.project.problems()
+                + self.runtime_problems
+                + self.preview_problems
+                + self.import_problems
+                + self.export_problems
+            )
+
+    def _on_problem_other(self, code: str, path: str) -> None:
+        if code in IMPORT_PROBLEM_CODES:
+            self.activate_import_problem(code, path)
+        elif code.startswith("export") or code == "smoke-test":
+            self.output_dock.show()
+            self.output_dock.raise_()
 
     def _goto_problem(self, form_id: str, uid: str) -> None:
         if self.project is None or form_id not in self.project.forms:
@@ -734,7 +787,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About TkStudio",
-            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M4: wire mode.",
+            f"TkStudio {__version__}\nA visual GUI builder for tkinter.\n\nMilestone M5: import tracking and export.",
         )
 
     # ------------------------------------------------------------ dev runs
@@ -814,6 +867,8 @@ class MainWindow(QMainWindow):
         kind = msg["type"]
         if kind == "log":
             self.output.append_text(f"{msg['text']}\n", "info")
+        elif kind == "imports.trace" and runner is self.app_runner:
+            self.on_imports_trace(list(msg.get("modules") or []))
         elif kind == "wire.pick" and runner is self.app_runner:
             self.handle_wire_pick(msg)
         elif kind == "select" and runner is self.preview_runner:

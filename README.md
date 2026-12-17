@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M4 (wire mode)
+## Status: M5 (import tracking and export)
 
 | Area | State |
 | --- | --- |
@@ -25,7 +25,11 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Wire mode (F6): Ctrl+click a widget in the running app to create or open its handler without clicking it; Ctrl+Shift+click picks the event | done |
 | Two-way selection: click in the preview selects in the designer, the designer's selection is outlined in the preview | done |
 | Compare with preview (Ctrl+Shift+P): canvas layout against the real tk geometry, widget by widget | done |
-| Imports and export (M5) | next |
+| Import tracking: design requires, static `ast` scan, runtime trace, `imports.lock.json`, Imports panel | done |
+| Dev venv per project (`.tkstudio/venv-dev-<os>`), install missing packages from the Imports panel | done |
+| Export: flatten, verify, build venv (uv or venv + pip), PyInstaller spec, one-file or one-folder, smoke test | done |
+| Build kit (source, spec, pinned requirements, build script) for the other OS | done |
+| Variables (M6) | next |
 
 ## Layout
 
@@ -38,6 +42,8 @@ packages/
     src/tkstudio/codegen/  UI generator, support-module builder, libcst stub manager
     src/tkstudio/editor/   VS Code bridge (code --goto)
     src/tkstudio/runner/   how dev runs are launched (interpreter, command line, environment, output links)
+    src/tkstudio/imports/  import scan, runtime trace merge, imports.lock.json, environment probe
+    src/tkstudio/export/   dev and build venvs, flattening, spec generation, the export pipeline
     src/tkstudio/qt/       designer window: canvas, palette, tree, properties, menubar editor
   tkstudio_runtime/      stdlib-only runtime installed into each project's dev venv
     src/tkstudio_runtime/protocol.py   designer <-> runtime IPC
@@ -69,6 +75,9 @@ tkstudio new demo --name "RF Tool"
 tkstudio validate demo
 tkstudio info demo
 tkstudio generate demo        # regenerate code and add missing stubs (the designer does this on save)
+tkstudio imports demo         # scan imports and update .tkstudio/imports.lock.json
+tkstudio venv demo --install requests   # create the dev venv and add a package
+tkstudio export demo          # build for this OS (PyInstaller + smoke test); --target for a build kit
 cd demo/src && python -m rf_tool
 ```
 

@@ -29,6 +29,7 @@ from typing import Any
 from .client import IpcClient
 from .errors import ErrorReporter
 from .project import ProjectInfo
+from .trace import ImportTracer
 from .wire import Overlay, PreviewSelect, WidgetIndex, WireMode, shown
 
 __all__ = ["DevRun", "find_form_class", "parse_position"]
@@ -108,6 +109,8 @@ class DevRun:
         self.highlight_uid: str | None = None
         self.wire = WireMode(self.index, self.send, wire_modifier) if mode == "wire" else None
         self.preview_select = PreviewSelect(self.index, self.send) if mode == "preview" else None
+        #: Run and wire modes report modules the app loads (import tracking).
+        self.tracer = ImportTracer(ignore=(info.package, "tkstudio_runtime")) if mode != "preview" else None
 
     # ------------------------------------------------------------ messaging
 
@@ -146,6 +149,7 @@ class DevRun:
         if self._tick % POSITION_EVERY == 0:
             self._report_position()
             self.highlight.refresh()
+            self.report_imports()
         if self.root is not None:
             root.after(PUMP_MS, self._pump)
 
@@ -159,6 +163,14 @@ class DevRun:
         if pos is not None and pos != self._last_position:
             self._last_position = pos
             self.send("window", x=pos[0], y=pos[1])
+
+    def report_imports(self) -> None:
+        """Send ``imports.trace`` with the modules loaded since the last report."""
+        if self.tracer is None or self.client is None:
+            return
+        modules = self.tracer.new()
+        if modules:
+            self.send("imports.trace", modules=modules)
 
     def handle(self, msg: dict[str, Any]) -> None:
         kind = msg.get("type")
@@ -204,6 +216,7 @@ class DevRun:
         if self.root is None:
             return
         self._report_position()
+        self.report_imports()
         root, self.root = self.root, None
         # Drop every reference to the window's widgets, so nothing keeps the Tk
         # interpreter alive until a garbage collection in some other thread.
@@ -390,6 +403,7 @@ class DevRun:
             self.reporter.report_current()
             return 1
         finally:
+            self.report_imports()
             while self._restore:
                 self._restore.pop()()
         return 0

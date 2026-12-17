@@ -6,6 +6,10 @@
     tkstudio validate <project folder or .tkproj> [--json]
     tkstudio info <project folder or .tkproj>
     tkstudio generate <project folder or .tkproj>   regenerate code and add missing handler stubs
+    tkstudio imports <project> [--json]             refresh and show the tracked imports (writes the lock)
+    tkstudio venv <project> [--install PKG ...]     create or update the dev venv, optionally adding packages
+    tkstudio export <project> [--target windows|linux] [--mode onefile|onedir] [--console | --no-console]
+                    [--no-smoke] [--archive] [--kit]
 
 Exit codes: 0 ok, 1 validation errors, 2 usage or load error.
 """
@@ -18,6 +22,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .export.venv import CommandError
 from .model.errors import ModelError
 from .model.io import ProjectFolder
 from .model.validation import has_errors, problems_as_dicts
@@ -76,6 +81,75 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 1 if has_errors(report.problems) else 0
 
 
+#: The designer runs imports, venv and export as subprocesses; with --emit-result
+#: the last stdout line is this marker followed by the result as JSON.
+RESULT_MARK = "@@tkstudio-result "
+
+
+def _emit(args: argparse.Namespace, payload: object) -> None:
+    if getattr(args, "emit_result", False):
+        print(RESULT_MARK + json.dumps(payload), flush=True)
+
+
+def _cmd_imports(args: argparse.Namespace) -> int:
+    from .imports import refresh, summary
+    from .widgets.builtin import builtin_registry
+
+    folder = ProjectFolder.open(Path(args.project))
+    result = refresh(folder, builtin_registry())
+    if args.json:
+        rows = [
+            {**row.entry.to_dict(), "version": row.version, "size": row.size, "why": row.why} for row in result.rows
+        ]
+        print(json.dumps({"modules": rows, "problems": problems_as_dicts(result.problems)}, indent=2))
+    else:
+        for row in result.rows:
+            e = row.entry
+            version = f" {e.dist}=={row.version}" if e.dist and row.version else ""
+            print(f"  {e.name:<32} {e.kind:<12} {e.status:<9} {','.join(e.source):<16}{version}")
+        for pr in result.problems:
+            print(pr)
+        print(f"{folder.project.name}: {summary(result)}")
+    _emit(args, result.to_dict())
+    return 1 if has_errors(result.problems) else 0
+
+
+def _cmd_venv(args: argparse.Namespace) -> int:
+    from .export.devenv import ensure_dev_venv
+    from .widgets.builtin import builtin_registry
+
+    folder = ProjectFolder.open(Path(args.project))
+    python = ensure_dev_venv(folder, builtin_registry(), install=args.install, log=_print_flush)
+    print(f"{folder.project.name}: dev venv ready at {python}")
+    _emit(args, {"python": str(python)})
+    return 0
+
+
+def _print_flush(line: str) -> None:
+    print(line, flush=True)
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    from .export import ExportOptions, export_project, host_target
+    from .widgets.builtin import builtin_registry
+
+    folder = ProjectFolder.open(Path(args.project))
+    options = ExportOptions(
+        target=args.target or host_target(),
+        mode=args.mode,
+        console=args.console,
+        smoke=not args.no_smoke,
+        archive=args.archive,
+        kit=True if args.kit else None,
+        generate=not args.no_generate,
+    )
+    result = export_project(folder, builtin_registry(), options, log=_print_flush)
+    status = "ok" if result.ok else "FAILED"
+    print(f"{folder.project.name}: export {status} in {result.seconds:.0f} s; log: {result.log_file}")
+    _emit(args, result.to_dict())
+    return 0 if result.ok else 1
+
+
 def _cmd_design(args: argparse.Namespace) -> int:
     try:
         import PySide6  # noqa: F401
@@ -115,6 +189,32 @@ def build_parser() -> argparse.ArgumentParser:
     gen = sub.add_parser("generate", help="regenerate the UI code and add missing handler stubs")
     gen.add_argument("project")
     gen.set_defaults(func=_cmd_generate)
+
+    imp = sub.add_parser("imports", help="refresh the tracked imports and write the lock file")
+    imp.add_argument("project")
+    imp.add_argument("--json", action="store_true", help="machine-readable output")
+    imp.add_argument("--emit-result", action="store_true", help=argparse.SUPPRESS)
+    imp.set_defaults(func=_cmd_imports)
+
+    venv = sub.add_parser("venv", help="create or update the project's dev venv")
+    venv.add_argument("project")
+    venv.add_argument("--install", nargs="+", default=[], metavar="PKG", help="also install these packages")
+    venv.add_argument("--emit-result", action="store_true", help=argparse.SUPPRESS)
+    venv.set_defaults(func=_cmd_venv)
+
+    exp = sub.add_parser("export", help="build an executable (or a build kit for the other OS)")
+    exp.add_argument("project")
+    exp.add_argument("--target", choices=("windows", "linux"), help="default: this machine's OS")
+    exp.add_argument("--mode", choices=("onefile", "onedir"), help="default: the target's export profile")
+    console = exp.add_mutually_exclusive_group()
+    console.add_argument("--console", dest="console", action="store_true", default=None)
+    console.add_argument("--no-console", dest="console", action="store_false")
+    exp.add_argument("--no-smoke", action="store_true", help="skip the smoke test")
+    exp.add_argument("--archive", action="store_true", help="also pack the result as .zip or .tar.gz")
+    exp.add_argument("--kit", action="store_true", help="write a build kit even for this machine's OS")
+    exp.add_argument("--no-generate", action="store_true", help="do not regenerate code first")
+    exp.add_argument("--emit-result", action="store_true", help=argparse.SUPPRESS)
+    exp.set_defaults(func=_cmd_export)
     return parser
 
 
@@ -125,6 +225,6 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(["design"])
     try:
         return int(args.func(args))
-    except (ModelError, ValueError, FileExistsError) as exc:
+    except (ModelError, ValueError, FileExistsError, CommandError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
