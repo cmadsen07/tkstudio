@@ -159,6 +159,8 @@ class _UIGenerator:
         self.app_vars: dict[str, Variable] = {v.name: v for v in project.app_variables}
         self.uses_resource_path = False
         self.extra_imports: set[str] = set()
+        #: vendored module (``_tks_plot``) -> class names imported from ``<package>.ui.<module>``
+        self.vendored: dict[str, set[str]] = {}
         self.handlers: dict[tuple[str, str], str] = {}
         self.event_lines: list[str] = []
         self._menu_count = 0
@@ -181,6 +183,9 @@ class _UIGenerator:
             return f"tk.{cls}"
         if not module or not cls:
             return desc.type_id
+        if module.startswith("_tks_"):
+            self.vendored.setdefault(module, set()).add(cls)
+            return cls
         self.extra_imports.add(module)
         return f"{module}.{cls}"
 
@@ -237,6 +242,8 @@ class _UIGenerator:
         out.line(0)
         out.line(0, f"from {package}.ui._tks_app import AppState")
         out.line(0, f"from {package}.ui.{events_module(form.meta.id)} import {events_class(form)}")
+        for module, names in sorted(self.vendored.items()):
+            out.line(0, f"from {package}.ui.{module} import {', '.join(sorted(names))}")
         out.line(0, f"from {package}.ui._tks_support import {', '.join(support_names)}")
         out.line(0)
         out.line(0)

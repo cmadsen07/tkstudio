@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..codegen import RenamePlan, ensure_support
 from ..codegen.naming import logic_path
-from ..codegen.project import FileIO, sync_app_state, sync_events, write_form_code
+from ..codegen.project import FileIO, sync_app_state, sync_events, sync_vendored, write_form_code
 from ..design import ops
 from ..design.geometry import compare_geometry, parse_geometry
 from ..design.layout import DropTarget, LayoutEngine
@@ -221,6 +221,14 @@ class MainWindow(BuildMixin, QMainWindow):
         self.a_select_parent = self._act("Select &parent", self.select_parent, "Ctrl+Up")
         self.a_rename = self._act("&Rename", self.rename_selected, "F2")
         self.a_menubar = self._act("Edit &menubar…", self.edit_menubar)
+        self.a_custom_folder = self._act(
+            "Add custom widget folder…",
+            self.add_custom_widget_folder,
+            tip="A folder of *.widget.json descriptors and their Python modules",
+        )
+        self.a_reload_widgets = self._act(
+            "Reload custom widgets", self.reload_custom_widgets, tip="Read the *.widget.json descriptors again"
+        )
         self.a_prune = self._act("Prune empty rows and columns", self.prune)
         self.a_prune_on_save = QAction("Prune empty trailing rows/columns on save", self)
         self.a_prune_on_save.setCheckable(True)
@@ -327,6 +335,8 @@ class MainWindow(BuildMixin, QMainWindow):
         e.addActions([self.a_select_parent, self.a_rename])
         f = mb.addMenu("F&orm")
         f.addAction(self.a_menubar)
+        f.addSeparator()
+        f.addActions([self.a_custom_folder, self.a_reload_widgets])
         f.addSeparator()
         f.addActions([self.a_prune, self.a_prune_on_save])
         c = mb.addMenu("&Code")
@@ -783,6 +793,48 @@ class MainWindow(BuildMixin, QMainWindow):
             count = fs.run(ops.prune_tracks, fs.stack, fs.form, fs.registry) or 0
             self.show_status(f"Removed {count} empty row(s)/column(s)")
 
+    def reload_custom_widgets(self) -> int:
+        """Re-read the custom widget descriptors; returns how many custom types are known."""
+        if self.project is None:
+            return 0
+        from ..widgets.custom import folder_registry
+
+        registry = folder_registry(self.project.folder)
+        self.project.registry = registry
+        for fs in self.project.forms.values():
+            fs.changed.emit()
+        self.palette.registry = registry
+        self.palette.populate(self.palette.search.text())
+        self.update_problems()
+        count = len(registry.by_category().get("Custom", []))
+        bad = len(registry.problems)
+        self.show_status(
+            f"{count} custom widget type(s) loaded" + (f", {bad} with problems (see Problems)" if bad else "")
+        )
+        return count
+
+    def add_custom_widget_folder(self, path: str | None = None) -> bool:
+        """Add a folder inside the project to the custom widget folders, then reload."""
+        if self.project is None:
+            return False
+        root = self.project.folder.root
+        if path is None:
+            path = QFileDialog.getExistingDirectory(self, "Custom widget folder", str(root))
+            if not path:
+                return False
+        try:
+            rel = Path(path).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            self.show_status("The custom widget folder must be inside the project folder")
+            return False
+        folders = self.project.folder.project.custom_widgets
+        if rel not in folders:
+            folders.append(rel)
+            self.project.mark_settings_dirty()
+            self._update_title()
+        self.reload_custom_widgets()
+        return True
+
     def set_theme(self, theme: str) -> None:
         if self.project is None or self.project.folder.project.ttk_theme == theme:
             return
@@ -1186,6 +1238,7 @@ class MainWindow(BuildMixin, QMainWindow):
         try:
             sync_app_state(folder)
             sync_events(folder, fid)
+            sync_vendored(folder, self.project.registry)
         except OSError as exc:
             self.show_status(f"Cannot write the app state module: {exc}")
         return write_form_code(folder, self.project.registry, fid)[0]

@@ -36,7 +36,7 @@ from .naming import (
     ui_path,
 )
 from .stubs import LogicInfo, Stub, add_stubs, find_class_methods, logic_template, rename_symbols, unified_diff
-from .support import support_source
+from .support import VENDORED, support_source, vendored_source
 from .uigen import check_generated, generate_ui
 
 __all__ = [
@@ -56,6 +56,8 @@ __all__ = [
     "plan_rename",
     "sync_app_state",
     "sync_events",
+    "sync_vendored",
+    "vendored_modules",
     "write_form_code",
 ]
 
@@ -243,6 +245,39 @@ def ensure_support(folder: ProjectFolder) -> list[str]:
     return report.written
 
 
+def vendored_modules(folder: ProjectFolder, registry: WidgetRegistry) -> set[str]:
+    """The :data:`VENDORED` modules the project's widgets need (``_tks_plot`` for the Plot widget)."""
+    used: set[str] = set()
+    for form in folder.forms.values():
+        for node in form.widgets():
+            module = registry.get(node.type).module
+            if module in VENDORED:
+                used.add(module)
+    return used
+
+
+def sync_vendored(folder: ProjectFolder, registry: WidgetRegistry, report: GenerationReport | None = None) -> list[str]:
+    """Write ``ui/_tks_plot.py`` (and the like) when a widget needs it; remove an unmodified one when
+    none does, so an app without plots never imports matplotlib. Returns the files written or removed."""
+    changed: list[str] = []
+    ui_dir = folder.root / "src" / folder.project.package / "ui"
+    used = vendored_modules(folder, registry)
+    for module in VENDORED:
+        path = ui_dir / f"{module}.py"
+        existing = _read_disk(path)
+        if module in used:
+            text = vendored_source(module)
+            if existing != text:
+                atomic_write_text(path, text)
+                changed.append(_rel(folder, path))
+        elif existing is not None and check_generated(existing) == "ok":
+            path.unlink()
+            changed.append(_rel(folder, path))
+    if report is not None:
+        report.written.extend(changed)
+    return changed
+
+
 def sync_app_state(folder: ProjectFolder) -> bool:
     """Rewrite ``ui/_tks_app.py`` if the app variables changed. The preview calls it before each
     build, so unsaved app variables work there too. Returns whether the file was written."""
@@ -329,6 +364,7 @@ def generate_project(
     _write_generated(
         folder, root / app_state_path(package), app_state_source(project, PROJECT_SOURCE), report, stamp, None
     )
+    sync_vendored(folder, registry, report)
 
     for fid, form in folder.forms.items():
         if _form_errors(form):
@@ -399,6 +435,8 @@ def analyze_project(folder: ProjectFolder, registry: WidgetRegistry, io: FileIO 
     io = io or FileIO()
     out: list[Problem] = []
     project = folder.project
+    for file, message in registry.problems:
+        out.append(Problem(WARNING, "custom-widget", f"custom widget {file}: {message}", file=file))
     if has_errors(validate_project(project)):
         return out
     for fid, form in folder.forms.items():

@@ -35,7 +35,7 @@ from ..model.errors import ModelError
 from ..model.form import Form, WidgetNode
 from ..model.io import ProjectFolder
 from ..model.validation import Problem
-from ..widgets.builtin import builtin_registry
+from ..widgets.custom import folder_registry
 from ..widgets.descriptor import WidgetDescriptor, WidgetRegistry
 from .undo_bridge import UndoBridge
 
@@ -191,7 +191,7 @@ class ProjectSession(QObject):
     def __init__(self, folder: ProjectFolder, registry: WidgetRegistry | None = None, parent: QObject | None = None):
         super().__init__(parent)
         self.folder = folder
-        self.registry = registry or builtin_registry()
+        self.registry = registry or folder_registry(folder)
         self.forms: dict[str, FormSession] = {fid: FormSession(self, fid, form) for fid, form in folder.forms.items()}
         self._settings_dirty = bool(folder.migrated)
         self.prune_on_save = True

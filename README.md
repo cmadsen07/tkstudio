@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M7 (event sheet)
+## Status: M8 (plot and custom widgets)
 
 | Area | State |
 | --- | --- |
@@ -33,7 +33,9 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | `changed` handlers on variables (`on_<name>_changed`), Variables panel with live values during a run | done |
 | Event sheet: trigger, conditions, actions rows; interpreted in dev, compiled to Python on export | done |
 | Event sheet in wire mode, convert a row to a Python handler | done |
-| Plot widget and custom widgets (M8) | next |
+| Plot widget (matplotlib TkAgg) with subplots, labels, grid, log axes and toolbar; vendored only when used | done |
+| Custom widgets from `*.widget.json` descriptors in project folders (palette group Custom) | done |
+| Multiple forms, dialogs with results (M9) | next |
 
 ## Layout
 

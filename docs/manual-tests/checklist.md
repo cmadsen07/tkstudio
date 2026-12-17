@@ -195,3 +195,24 @@ Continue in the same project. The form needs an **Entry** `ent_1`, a **Label** `
 | M7-12 | Rename `btn_1` to `btn_go` in Properties | The sheet's triggers and any `@btn_1.` expressions follow the new name |
 | M7-13 | Open `forms\main.events.json` in a text editor | The rows are plain JSON (trigger, conditions, actions, comment), one object per row |
 | M7-14 | Export (one folder) and run the exe | Same behaviour as M7-4 and M7-6. In the build folder, `ui\events_main.py` holds compiled methods `_tks_ev_btn_go_command`; the sheet JSON is not interpreted in the exe |
+
+## M8. Plot widget and custom widgets (new)
+
+Install matplotlib into TkStudio's Python first: `python -m pip install matplotlib` (in the same `.venv`). Continue in the same project or start a new one.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M8-1 **(quick)** | In the Palette, open the **Plot** group and drag **Plot (matplotlib)** onto the form | A white figure placeholder (axes box, a sample curve) about 480x320 appears, named `plot_1` |
+| M8-2 **(quick)** | In Properties set **title** `Signal`, **xlabel** `t (s)`, **ylabel** `V`, tick **grid**, **toolbar** on, **rows** 2 | The canvas shows the title, labels, grid lines, two stacked axes and a toolbar strip; the widget gets 36 px taller |
+| M8-3 **(quick)** | Add a Button `btn_draw`, Ctrl+click it in a run (or bind `command`), and in its handler write `import math` then `xs = [i / 10 for i in range(100)]`, `self.plot_1.ax.plot(xs, [math.sin(x) for x in xs])`, `self.plot_1.redraw()` | F5, click the button: a sine wave appears in the top axes. The toolbar's pan/zoom/save buttons work |
+| M8-4 | Add a second button whose handler calls `self.plot_1.clear()` then `self.plot_1.redraw()` | The curve disappears; title, labels and grid stay |
+| M8-5 | **F7** (live preview) | The preview shows a real (empty) matplotlib figure of the same size |
+| M8-6 | Look in `src\<package>\ui\` | `_tks_plot.py` exists (copied because a form uses the plot); `_tks_support.py` does not mention matplotlib |
+| M8-7 | Imports tab | `matplotlib`, `matplotlib.backends.backend_tkagg` and `matplotlib.figure` are listed with source `design`; the excludes include `matplotlib.backends.backend_qtagg` and `PySide6` |
+| M8-8 | Export (one folder) and run the exe; click the draw button | The plot works in the exe. In `.tkstudio\build\windows\work\<App>\PYZ-00.toc` search for `backend_qtagg`: no `('matplotlib.backends.backend_qtagg',` entry (the M8 "done when") |
+| M8-9 | Delete the plot widget, save | `ui\_tks_plot.py` is removed (the app no longer needs matplotlib) |
+| M8-10 **(quick)** | Make a folder `mywidgets` in the project with `led.py` and `led.widget.json` from the example guide (docs/example-app.md, "Custom widget"). **Form → Add custom widget folder…**, pick `mywidgets` | The status bar says `1 custom widget type(s) loaded`; the Palette's **Custom** group lists **LED** |
+| M8-11 | Drag **LED** onto the form | A dashed labelled box `LED` at 24x24; Properties show color, on and size |
+| M8-12 | F5 | A real red (or green) dot shows in the running app; F7 shows it in the preview too |
+| M8-13 | Break the descriptor (e.g. delete the `"class"` line), **Form → Reload custom widgets** | Problems lists `custom widget mywidgets/led.widget.json: "class" must be "module:Class"…`; the LED on the form stays as an unknown-type box. Undo the break and reload |
+| M8-14 | Export and run the exe | The LED shows in the exe (the folder is copied into the build) |

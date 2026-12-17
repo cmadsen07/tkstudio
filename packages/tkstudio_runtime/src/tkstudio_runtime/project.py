@@ -27,10 +27,22 @@ class ProjectInfo:
     forms: dict[str, str] = field(default_factory=dict)
     #: form id -> project-relative path of its form file
     form_files: dict[str, str] = field(default_factory=dict)
+    #: Project-relative custom widget folders (on ``sys.path`` in dev runs).
+    custom_widgets: list[str] = field(default_factory=list)
 
     @property
     def src(self) -> Path:
         return self.root / "src"
+
+    @property
+    def import_paths(self) -> list[Path]:
+        """``src/`` then each custom widget folder that exists."""
+        paths = [self.src]
+        for rel in self.custom_widgets:
+            path = (self.root / rel).resolve()
+            if path.is_dir() and path not in paths:
+                paths.append(path)
+        return paths
 
     def ui_module(self, form: str) -> str:
         return f"{self.package}.ui.ui_{form}"
@@ -86,6 +98,7 @@ def load_project(path: Path) -> ProjectInfo:
         package=package,
         entry_form=str(data.get("entry_form") or "main"),
         ttk_theme=str(data.get("ttk_theme") or ""),
+        custom_widgets=[str(r) for r in data.get("custom_widgets") or [] if isinstance(r, str)],
     )
     for rel in data.get("forms") or []:
         if not isinstance(rel, str):
