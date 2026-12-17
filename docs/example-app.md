@@ -108,14 +108,16 @@ Set the dialog's **width** `260` and **height** `110`, then add:
 Bind three events in Properties → **Events** (click **→** next to each to create and open the handler): the form root's `opened`, `btn_ok`'s `command`, `btn_cancel`'s `command`. Fill them in `logic\settings.py`:
 
 ```python
-    def on_frm_root_opened(self):
-        self.spn_decimals.set(getattr(self, "decimals", 1))
+def on_frm_root_opened(self):
+    self.spn_decimals.set(getattr(self, "decimals", 1))
 
-    def on_btn_ok_command(self):
-        self.close_form(int(self.spn_decimals.get()))
 
-    def on_btn_cancel_command(self):
-        self.close_form()
+def on_btn_ok_command(self):
+    self.close_form(int(self.spn_decimals.get()))
+
+
+def on_btn_cancel_command(self):
+    self.close_form()
 ```
 
 `close_form(value)` closes the dialog and hands `value` back to whoever opened it; closing without a value (Cancel or the window's X) gives `None`.
