@@ -55,12 +55,16 @@ class FakeMaster:
     def __init__(self):
         self.destroyed = False
         self.after_calls = []
+        self.idle_calls = []
 
     def destroy(self):
         self.destroyed = True
 
     def after(self, ms, fn):
         self.after_calls.append((ms, fn))
+
+    def after_idle(self, fn):
+        self.idle_calls.append(fn)
 
     def quit(self):
         pass
@@ -113,6 +117,9 @@ def test_smoke_schedules_quit(monkeypatch):
     monkeypatch.delenv("TKSTUDIO_SMOKE", raising=False)
     form._tks_smoke()
     assert form.master.after_calls == []
+    # The splash screen is closed once the form is up; a no-op without PyInstaller.
+    assert len(form.master.idle_calls) == 1
+    form.master.idle_calls[0]()
     monkeypatch.setenv("TKSTUDIO_SMOKE", "1")
     form._tks_smoke()
     assert [ms for ms, _ in form.master.after_calls] == [2000]

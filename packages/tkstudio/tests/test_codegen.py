@@ -86,7 +86,7 @@ def test_rich_form_generates_readable_valid_code(rich):
     text = out.text
     compile(text, "ui_main.py", "exec")
     assert "from richdemo.ui._tks_support import FormBase" in text
-    assert "class MainFormUI(FormBase):" in text
+    assert "class MainFormUI(MainFormEvents, FormBase):" in text
     assert 'self.var_name = tk.StringVar(master=master, value="world")' in text
     assert "self.var_items = [1, 2]" in text
     assert "self.ent_name = ttk.Entry(self.frm_root, textvariable=self.var_name)" in text
@@ -104,7 +104,7 @@ def test_rich_form_generates_readable_valid_code(rich):
     assert "self.tree.heading(column, text=column)" in text
     # Events.
     assert 'self.ent_name.bind("<Return>", self._tks_dispatch("ent_name", "<Return>"))' in text
-    assert 'self.var_name.trace_add("write", lambda *_, cb=self._tks_dispatch("ent_name", "changed"): cb())' in text
+    assert 'self._tks_trace(self.var_name, self._tks_dispatch("ent_name", "changed"))' in text
     assert 'master.after_idle(self._tks_dispatch("frm_root", "opened"))' in text
     assert 'master.protocol("WM_DELETE_WINDOW", self._tks_close)' in text
     assert 'menu_1.add_checkbutton(label="Agree", variable=self.var_agree)' in text
@@ -212,7 +212,17 @@ def test_support_source_is_valid_and_self_contained():
         elif isinstance(node, ast.ImportFrom):
             modules.add((node.module or "").split(".")[0])
     assert "tkstudio_runtime" not in modules
-    assert modules <= {"__future__", "os", "sys", "pathlib", "typing", "collections"}
+    assert modules <= {
+        "__future__",
+        "contextlib",
+        "importlib",
+        "os",
+        "sys",
+        "pathlib",
+        "typing",
+        "collections",
+        "tkinter",
+    }
     names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     assert {"resource_path", "safe_get", "FormBase"} <= names
 

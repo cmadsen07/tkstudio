@@ -8,6 +8,7 @@ never the user's code, and unknown types fall back to a labelled box.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -308,6 +309,78 @@ def _generic(p: QPainter, r: QRectF, ctx: PaintContext) -> None:
     p.setPen(QColor("#5a5040"))
     p.setFont(ctx.theme.font)
     p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), ctx.desc.display)
+
+
+@painter("plot")
+def _plot(p: QPainter, r: QRectF, ctx: PaintContext) -> None:
+    """A figure placeholder: axes boxes with a sample curve, labels and an optional toolbar strip."""
+    p.fillRect(r, QColor("#ffffff"))
+    p.setPen(QPen(QColor("#b0b0b0"), 1))
+    p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+    area = QRectF(r)
+    if ctx.props.get("toolbar"):
+        bar = QRectF(r.left(), r.bottom() - 36, r.width(), 36)
+        p.fillRect(bar.adjusted(1, 0, -1, -1), QColor(ctx.theme.bg))
+        p.setPen(QColor("#707070"))
+        p.setFont(ctx.theme.font)
+        p.drawText(
+            bar.adjusted(8, 0, 0, 0), int(Qt.AlignmentFlag.AlignVCenter), "Home   Back   Forward   Pan   Zoom   Save"
+        )
+        area.setBottom(bar.top())
+    rows, cols = max(_int(ctx, "rows", 1), 1), max(_int(ctx, "cols", 1), 1)
+    title = str(ctx.props.get("title") or "")
+    top = 22 if title else 8
+    if title:
+        p.setPen(QColor("#202020"))
+        p.setFont(ctx.theme.font)
+        p.drawText(QRectF(area.left(), area.top() + 4, area.width(), 16), int(Qt.AlignmentFlag.AlignCenter), title)
+    grid_area = area.adjusted(44, top, -12, -34)
+    cw, ch = grid_area.width() / cols, grid_area.height() / rows
+    for i in range(rows):
+        for j in range(cols):
+            box = QRectF(grid_area.left() + j * cw, grid_area.top() + i * ch, cw, ch).adjusted(4, 4, -4, -4)
+            if box.width() < 8 or box.height() < 8:
+                continue
+            if ctx.props.get("grid"):
+                p.setPen(QPen(QColor("#e2e2e2"), 1))
+                for k in range(1, 4):
+                    x = box.left() + box.width() * k / 4
+                    y = box.top() + box.height() * k / 4
+                    p.drawLine(QPointF(x, box.top()), QPointF(x, box.bottom()))
+                    p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y))
+            p.setPen(QPen(QColor("#303030"), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(box)
+            path = QPainterPath()
+            steps = 40
+            for k in range(steps + 1):
+                t = k / steps
+                x = box.left() + t * box.width()
+                y = box.center().y() - math.sin(t * 2 * math.pi) * box.height() * 0.32
+                if k == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            p.setPen(QPen(QColor("#1f77b4"), 1.5))
+            p.drawPath(path)
+    p.setPen(QColor("#404040"))
+    p.setFont(ctx.theme.font)
+    if ctx.props.get("xlabel"):
+        p.drawText(
+            QRectF(area.left(), area.bottom() - 22, area.width(), 18),
+            int(Qt.AlignmentFlag.AlignCenter),
+            str(ctx.props["xlabel"]),
+        )
+    if ctx.props.get("ylabel"):
+        p.save()
+        p.translate(area.left() + 14, area.center().y())
+        p.rotate(-90)
+        p.drawText(
+            QRectF(-area.height() / 2, -9, area.height(), 18),
+            int(Qt.AlignmentFlag.AlignCenter),
+            str(ctx.props["ylabel"]),
+        )
+        p.restore()
 
 
 @painter("frame")

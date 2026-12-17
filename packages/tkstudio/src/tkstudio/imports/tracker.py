@@ -130,7 +130,8 @@ def design_requires(folder: ProjectFolder, registry: WidgetRegistry) -> dict[str
                 continue
             desc = registry.get(node.type)
             why = f"{node.name} ({node.type}) in form {fid}"
-            add(desc.module, why)
+            if not desc.module.startswith("_tks_"):  # vendored into ui/: part of the app
+                add(desc.module, why)
             for module in desc.requires:
                 add(module, why)
             for module in desc.pyi_hints.get("hiddenimports", ()):

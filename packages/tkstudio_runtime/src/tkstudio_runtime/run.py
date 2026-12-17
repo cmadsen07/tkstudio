@@ -70,9 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     from .dev import DevRun, parse_position
     from .support.paths import ENV_PROJECT_ROOT
 
-    src = str(info.src)
-    if src not in sys.path:
-        sys.path.insert(0, src)
+    for i, path in enumerate(info.import_paths):
+        if str(path) not in sys.path:
+            sys.path.insert(i, str(path))
     os.environ[ENV_PROJECT_ROOT] = str(info.root)
 
     client = IpcClient.from_env(args.mode, args.form)

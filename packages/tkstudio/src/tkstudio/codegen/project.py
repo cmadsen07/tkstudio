@@ -19,11 +19,15 @@ from pathlib import Path
 
 from ..model.form import Form, WidgetNode
 from ..model.io import ProjectFolder, atomic_write_text
+from ..model.sheet import sheet_path
 from ..model.validation import ERROR, WARNING, Problem, has_errors, validate_form, validate_project
 from ..widgets.descriptor import WidgetRegistry
+from .appstate import app_state_path, app_state_source
+from .events import compile_form_sheet, events_source, sheet_problems
 from .naming import (
     default_handler_name,
     event_def,
+    events_path,
     handler_params,
     logic_path,
     support_path,
@@ -32,7 +36,7 @@ from .naming import (
     ui_path,
 )
 from .stubs import LogicInfo, Stub, add_stubs, find_class_methods, logic_template, rename_symbols, unified_diff
-from .support import support_source
+from .support import VENDORED, support_source, vendored_source
 from .uigen import check_generated, generate_ui
 
 __all__ = [
@@ -44,14 +48,21 @@ __all__ = [
     "app_template",
     "ensure_handler",
     "ensure_support",
+    "form_classes",
     "form_stubs",
     "generate_project",
     "locate_handler",
     "main_template",
     "plan_rename",
+    "sync_app_state",
+    "sync_events",
+    "sync_vendored",
+    "vendored_modules",
+    "write_form_code",
 ]
 
 BACKUP_DIR = ".tkstudio/backups"
+PROJECT_SOURCE = "the project file (app variables)"
 
 
 def _read_disk(path: Path) -> str | None:
@@ -120,6 +131,8 @@ def main_template(package: str) -> str:
 
 
 def _describe(form: Form, uid: str, event: str) -> str:
+    if uid.startswith("$"):
+        return f"changes to variable {uid[1:]}"
     if form.contains(uid):
         node = form.find(uid)
         if node is form.root:
@@ -225,7 +238,103 @@ def ensure_support(folder: ProjectFolder) -> list[str]:
     if not support.exists():
         atomic_write_text(support, support_source())
         report.written.append(_rel(folder, support))
+    app_state = folder.root / app_state_path(folder.project.package)
+    if not app_state.exists():
+        atomic_write_text(app_state, app_state_source(folder.project, PROJECT_SOURCE))
+        report.written.append(_rel(folder, app_state))
     return report.written
+
+
+def vendored_modules(folder: ProjectFolder, registry: WidgetRegistry) -> set[str]:
+    """The :data:`VENDORED` modules the project's widgets need (``_tks_plot`` for the Plot widget)."""
+    used: set[str] = set()
+    for form in folder.forms.values():
+        for node in form.widgets():
+            module = registry.get(node.type).module
+            if module in VENDORED:
+                used.add(module)
+    return used
+
+
+def sync_vendored(folder: ProjectFolder, registry: WidgetRegistry, report: GenerationReport | None = None) -> list[str]:
+    """Write ``ui/_tks_plot.py`` (and the like) when a widget needs it; remove an unmodified one when
+    none does, so an app without plots never imports matplotlib. Returns the files written or removed."""
+    changed: list[str] = []
+    ui_dir = folder.root / "src" / folder.project.package / "ui"
+    used = vendored_modules(folder, registry)
+    for module in VENDORED:
+        path = ui_dir / f"{module}.py"
+        existing = _read_disk(path)
+        if module in used:
+            text = vendored_source(module)
+            if existing != text:
+                atomic_write_text(path, text)
+                changed.append(_rel(folder, path))
+        elif existing is not None and check_generated(existing) == "ok":
+            path.unlink()
+            changed.append(_rel(folder, path))
+    if report is not None:
+        report.written.extend(changed)
+    return changed
+
+
+def sync_app_state(folder: ProjectFolder) -> bool:
+    """Rewrite ``ui/_tks_app.py`` if the app variables changed. The preview calls it before each
+    build, so unsaved app variables work there too. Returns whether the file was written."""
+    path = folder.root / app_state_path(folder.project.package)
+    text = app_state_source(folder.project, PROJECT_SOURCE)
+    if _read_disk(path) == text:
+        return False
+    atomic_write_text(path, text)
+    return True
+
+
+def form_classes(folder: ProjectFolder) -> dict[str, str]:
+    """Form id -> logic class name, for ``form.open`` in event sheets."""
+    return {fid: form.meta.class_name for fid, form in folder.forms.items()}
+
+
+def write_form_code(
+    folder: ProjectFolder,
+    registry: WidgetRegistry,
+    fid: str,
+    *,
+    export: bool = False,
+    root: Path | None = None,
+) -> tuple[str, str, list[Problem]]:
+    """The UI module and compiled events module of form ``fid``: (ui text, events text, problems).
+
+    With ``export`` the UI wires events straight to methods of the events mixin.
+    """
+    project = folder.project
+    form = folder.forms[fid]
+    classes = form_classes(folder)
+    compiled = compile_form_sheet(project, form, classes)
+    source = folder.form_paths[fid]
+    generated = generate_ui(project, form, registry, source=source, sheet_keys=set(compiled.triggers), export=export)
+    events = events_source(
+        project,
+        form,
+        compiled,
+        source=sheet_path(source),
+        export=export,
+        keys=generated.keys,
+        handlers=generated.handlers,
+    )
+    return generated.text, events, [*generated.problems, *sheet_problems(form, compiled)]
+
+
+def sync_events(folder: ProjectFolder, fid: str) -> bool:
+    """Rewrite ``ui/events_<form>.py`` if it would change. The preview imports it before the first save."""
+    form = folder.forms[fid]
+    project = folder.project
+    compiled = compile_form_sheet(project, form, form_classes(folder))
+    text = events_source(project, form, compiled, source=sheet_path(folder.form_paths[fid]))
+    path = folder.root / events_path(project.package, fid)
+    if _read_disk(path) == text:
+        return False
+    atomic_write_text(path, text)
+    return True
 
 
 def generate_project(
@@ -252,6 +361,10 @@ def generate_project(
     for init, text in _package_inits(folder):
         _ensure_file(folder, init, text, FileIO(), report)
     _write_generated(folder, root / support_path(package), support_source(), report, stamp, None)
+    _write_generated(
+        folder, root / app_state_path(package), app_state_source(project, PROJECT_SOURCE), report, stamp, None
+    )
+    sync_vendored(folder, registry, report)
 
     for fid, form in folder.forms.items():
         if _form_errors(form):
@@ -264,9 +377,10 @@ def generate_project(
                 )
             )
             continue
-        generated = generate_ui(project, form, registry, source=folder.form_paths[fid])
-        report.problems.extend(generated.problems)
-        _write_generated(folder, root / ui_path(package, fid), generated.text, report, stamp, fid)
+        ui_text, events_text, problems = write_form_code(folder, registry, fid)
+        report.problems.extend(problems)
+        _write_generated(folder, root / events_path(package, fid), events_text, report, stamp, fid)
+        _write_generated(folder, root / ui_path(package, fid), ui_text, report, stamp, fid)
 
         lpath = root / logic_path(package, fid)
         template = logic_template(package, ui_module(fid), ui_class(form), form.meta.class_name, form.meta.title or fid)
@@ -321,13 +435,15 @@ def analyze_project(folder: ProjectFolder, registry: WidgetRegistry, io: FileIO 
     io = io or FileIO()
     out: list[Problem] = []
     project = folder.project
+    for file, message in registry.problems:
+        out.append(Problem(WARNING, "custom-widget", f"custom widget {file}: {message}", file=file))
     if has_errors(validate_project(project)):
         return out
     for fid, form in folder.forms.items():
         if _form_errors(form):
             continue
         upath = folder.root / ui_path(project.package, fid)
-        out.extend(generate_ui(project, form, registry, source=folder.form_paths[fid]).problems)
+        out.extend(write_form_code(folder, registry, fid)[2])
         existing = _read_disk(upath)
         if existing is not None and check_generated(existing) != "ok":
             out.append(

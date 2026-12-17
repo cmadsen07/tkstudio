@@ -153,3 +153,110 @@ Export downloads PyInstaller the first time, so this section needs an internet c
 | M5-19 | Delete the folder `.tkstudio\build\windows\venv`, Export, and while `== Build venv` is running choose **Build › Cancel build** | Output ends with `■ Export for Windows: cancelled` and Export is enabled again. (A pip process may finish in the background for a few seconds) |
 | M5-20 | In PowerShell: `tkstudio imports $env:TEMP\tks-manual`, then `tkstudio export $env:TEMP\tks-manual --mode onedir --no-smoke` | The first prints the module table and a summary line; the second prints the same steps as the designer and ends with `export ok` |
 | M5-21 | If Windows Defender or another antivirus warned about any exe in M5-12 to M5-15 | Report it with the mode (one file or one folder) |
+
+## M6. Variables (new)
+
+Continue in the same project (`$env:TEMP\tks-manual`). If you start fresh, do S-5 and S-6 first and add an **Entry** and a **Label** to the form.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M6-1 **(quick)** | Click the **Variables** tab at the bottom (beside Problems, Output and Imports) | An empty table with columns Name, Type, Scope, tk, Default, On change, Value, and the hint `No variables yet…` |
+| M6-2 **(quick)** | Click **Add…**. Name `name`, Type `str`, Scope `form`, tk ticked, Default `hello`, OK | A row `name · str · form · yes · hello` appears |
+| M6-3 **(quick)** | Select the Entry `ent_1`; in Properties set **textvariable** to `name`. Select the Label `lbl_1` and set its **textvariable** to `name` too | Both dropdowns list `name`. The canvas keeps showing the label's text (a label with no text would show `{name}`); in the running app the variable wins |
+| M6-4 **(quick)** | **F5**, type in the entry | The label repeats every key you type, with no code written (the M6 "done when"). The Variables tab's **Value** column follows along, for example `'hello world'` |
+| M6-5 | Stop the app. **Add…** a variable `count`, Type `int`, Scope **app**, Default `0`, OK | A row with Scope `app` appears. The `.tkproj` file lists it under `app_variables` after **Ctrl+S** |
+| M6-6 | Add a second Label and bind its **textvariable** to `count` (it is listed below the form variables). Double-click the button `btn_hello` to open its handler and add `self.app.var_count.set(self.app.var_count.get() + 1)`. **Ctrl+S**, **F5**, click the button three times | The new label counts 1, 2, 3. The Variables tab shows `count` = `3` |
+| M6-7 | Stop the app. Select the `name` row and click **On change →** | `main.py` opens at a new `def on_name_changed(self):` stub whose docstring says `Handle changes to variable name.`; the row's **On change** column shows `on_name_changed` |
+| M6-8 | Replace the stub's docstring with `print("name is now", self.var_name.get())`, **Ctrl+S**, **F5**, type a letter in the entry | Output prints `name is now …` once per key press |
+| M6-9 | Stop the app. Select the `name` row, **Edit…**, rename it to `user_name`, OK | The entry's and labels' **textvariable** now say `user_name`; the row's On change still shows `on_name_changed` (the handler keeps its name). **Ctrl+Z** undoes the rename everywhere; redo with **Ctrl+Y** |
+| M6-10 | **Edit…** a variable and give it Type `int` with Default `abc` | The dialog shows a red message (`invalid literal…`) and stays open. Cancel |
+| M6-11 | Add a variable `items`, Type `list`, Default `["a", "b"]` | The tk box is unticked and greyed out (lists are plain attributes). The **On change →** button is greyed out for that row, and the variable is not offered in the textvariable dropdowns |
+| M6-12 | Select the `user_name` row and **Delete** | The row and its On change binding go. Problems shows an error for every widget still bound to `user_name`. **Ctrl+Z** brings it back |
+| M6-13 | **F7** (live preview) and add another app variable without saving, bind a label to it | The preview rebuilds and shows the label (unsaved app variables work in the preview). Close the preview |
+| M6-14 | In PowerShell: `cd $env:TEMP\tks-manual\src; python -m manual_test` | The app runs without TkStudio: the entry/label echo and the counter work. `src\manual_test\ui\_tks_app.py` holds `class AppState` with `var_count` |
+
+## M7. Event sheet (new)
+
+Continue in the same project. The form needs an **Entry** `ent_1`, a **Label** `lbl_1` and a **Button** `btn_1`, plus the form variable `name` from M6 (str, tk) and an app variable `count` (int).
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M7-1 **(quick)** | Click the **Event sheet** tab at the bottom (beside Variables) | An empty table with columns On, Trigger, Conditions, Actions, Comment and the hint `No rows yet…` |
+| M7-2 **(quick)** | **Add row…**. Trigger: Widget event, `btn_1`, `command`. Actions: **Add ▾ → Set variable**, Variable `count`, Value `$count + 1`. Comment `count clicks`. OK | One row: `btn_1 > command`, `(always)`, `$count = $count + 1`, `count clicks` |
+| M7-3 **(quick)** | Add a row: Trigger `btn_1 > command`, Actions **Set widget property**, Widget `lbl_1`, Property `text`, Value `f'Clicked {$count} times'` | A second row. Neither row is red |
+| M7-4 **(quick)** | **Ctrl+S**, **F5**, click the button three times | The label reads `Clicked 3 times`, with no Python written (the M7 "done when") |
+| M7-5 | Add a row: Trigger `ent_1 > <Return>`, Conditions `@ent_1.text.strip() == ''`, Actions **Show message** (kind `warning`, Title `'Empty'`, Message `'Type something first'`), Else **Set widget property** `lbl_1` `text` `'Hello ' + @ent_1.text` | Saved without warnings |
+| M7-6 | Save; in the app press Enter in the empty entry, then type `Ada` and press Enter | First a warning box, then the label reads `Hello Ada` |
+| M7-7 | Edit a row and type the condition `import os` (or `open('x')`), OK | The dialog refuses once with a red explanation; OK again keeps it and the row turns red with a tooltip; Problems lists it as an error. Fix or delete it |
+| M7-8 | Select a row, **▲ / ▼**, **Enable/disable**, **Add group**, then **Ctrl+Z** several times | Rows move, grey out (`—` in On), a blue group header appears; each step undoes |
+| M7-9 | **F6** (wire mode), Ctrl+click the button in the running app | The Event sheet tab comes to the front with the first `btn_1 > command` row selected (no Python handler is created, because the sheet handles it) |
+| M7-10 | Ctrl+Shift+click the label in the running app, choose `<Button-1>`, pick **Event-sheet row**, Open | A row dialog opens with the trigger filled in; OK adds the row and saves |
+| M7-11 | Select the `count clicks` row and click **To Python** | `logic\main.py` opens at a new `on_btn_1_command` method whose body is the row's code (`sheet_set_var(self, 'count', …)`); the row is greyed out with `(converted to on_btn_1_command)`. The app behaves the same after a restart |
+| M7-12 | Rename `btn_1` to `btn_go` in Properties | The sheet's triggers and any `@btn_1.` expressions follow the new name |
+| M7-13 | Open `forms\main.events.json` in a text editor | The rows are plain JSON (trigger, conditions, actions, comment), one object per row |
+| M7-14 | Export (one folder) and run the exe | Same behaviour as M7-4 and M7-6. In the build folder, `ui\events_main.py` holds compiled methods `_tks_ev_btn_go_command`; the sheet JSON is not interpreted in the exe |
+
+## M8. Plot widget and custom widgets (new)
+
+Install matplotlib into TkStudio's Python first: `python -m pip install matplotlib` (in the same `.venv`). Continue in the same project or start a new one.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M8-1 **(quick)** | In the Palette, open the **Plot** group and drag **Plot (matplotlib)** onto the form | A white figure placeholder (axes box, a sample curve) about 480x320 appears, named `plot_1` |
+| M8-2 **(quick)** | In Properties set **title** `Signal`, **xlabel** `t (s)`, **ylabel** `V`, tick **grid**, **toolbar** on, **rows** 2 | The canvas shows the title, labels, grid lines, two stacked axes and a toolbar strip; the widget gets 36 px taller |
+| M8-3 **(quick)** | Add a Button `btn_draw`, Ctrl+click it in a run (or bind `command`), and in its handler write `import math` then `xs = [i / 10 for i in range(100)]`, `self.plot_1.ax.plot(xs, [math.sin(x) for x in xs])`, `self.plot_1.redraw()` | F5, click the button: a sine wave appears in the top axes. The toolbar's pan/zoom/save buttons work |
+| M8-4 | Add a second button whose handler calls `self.plot_1.clear()` then `self.plot_1.redraw()` | The curve disappears; title, labels and grid stay |
+| M8-5 | **F7** (live preview) | The preview shows a real (empty) matplotlib figure of the same size |
+| M8-6 | Look in `src\<package>\ui\` | `_tks_plot.py` exists (copied because a form uses the plot); `_tks_support.py` does not mention matplotlib |
+| M8-7 | Imports tab | `matplotlib`, `matplotlib.backends.backend_tkagg` and `matplotlib.figure` are listed with source `design`; the excludes include `matplotlib.backends.backend_qtagg` and `PySide6` |
+| M8-8 | Export (one folder) and run the exe; click the draw button | The plot works in the exe. In `.tkstudio\build\windows\work\<App>\PYZ-00.toc` search for `backend_qtagg`: no `('matplotlib.backends.backend_qtagg',` entry (the M8 "done when") |
+| M8-9 | Delete the plot widget, save | `ui\_tks_plot.py` is removed (the app no longer needs matplotlib) |
+| M8-10 **(quick)** | Make a folder `mywidgets` in the project with `led.py` and `led.widget.json` from the example guide (docs/example-app.md, "Custom widget"). **Form → Add custom widget folder…**, pick `mywidgets` | The status bar says `1 custom widget type(s) loaded`; the Palette's **Custom** group lists **LED** |
+| M8-11 | Drag **LED** onto the form | A dashed labelled box `LED` at 24x24; Properties show color, on and size |
+| M8-12 | F5 | A real red (or green) dot shows in the running app; F7 shows it in the preview too |
+| M8-13 | Break the descriptor (e.g. delete the `"class"` line), **Form → Reload custom widgets** | Problems lists `custom widget mywidgets/led.widget.json: "class" must be "module:Class"…`; the LED on the form stays as an unknown-type box. Undo the break and reload |
+| M8-14 | Export and run the exe | The LED shows in the exe (the folder is copied into the build) |
+
+## M9. Several forms, windows and dialogs (new)
+
+Continue in the same project. The main form needs a Button `btn_settings` (text `Settings…`) and a Label `lbl_name`.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M9-1 **(quick)** | **Form → New form…** (Ctrl+Shift+N). Form id `settings`, Kind **Dialog** | The class name fills in as `SettingsDialog`. OK adds a tab `SettingsDialog (settings)` next to the main form tab (before any code tabs); the form is 360x200 and not resizable |
+| M9-2 | Try **New form…** again with id `main`, then with id `Bad Id` | A red message refuses each (already exists / must be lowercase) |
+| M9-3 **(quick)** | On the settings form add an Entry `ent_name`, Buttons `btn_ok` (OK) and `btn_cancel` (Cancel). Bind `btn_ok` → `command`, `btn_cancel` → `command`, and the form's `opened` event. **Ctrl+S** | `logic\settings.py` appears with class `SettingsDialog` and three stubs |
+| M9-4 **(quick)** | In `settings.py`: `on_frm_root_opened`: `self.ent_name.insert(0, getattr(self, "start", ""))`; `on_btn_ok_command`: `self.close_form(self.ent_name.get())`; `on_btn_cancel_command`: `self.close_form()` | Saved without problems |
+| M9-5 **(quick)** | In `logic\main.py`, `on_btn_settings_command`: `from <package>.logic.settings import SettingsDialog`, then `name = self.open_form(SettingsDialog, start="Ada")` and `self.lbl_name.configure(text=f"Name: {name}")` | Saved without problems |
+| M9-6 **(quick)** | **F5**, click **Settings…** | A modal dialog titled `settings` opens over the main window with `Ada` in the entry; the main window ignores clicks while it is open |
+| M9-7 **(quick)** | Type `Grace`, click OK | The dialog closes and the label reads `Name: Grace` (the M9 "done when") |
+| M9-8 | Open it again and click Cancel (or the window's X) | The label reads `Name: None` |
+| M9-9 | Select the settings form's root, Properties → **kind** | A dropdown with `toplevel` and `dialog`; on the main form the kind is read-only `root` |
+| M9-10 | **New form…** id `log`, Kind **Window**. In main add a button whose handler does `from <package>.logic.log import LogWindow` and `self.log = self.open_form(LogWindow)` | F5: clicking it opens a second, non-modal window; both windows work; closing the log window leaves the app running |
+| M9-11 | Event sheet route: main form variable `answer` (str), a Label bound to it, a Button `btn_ask` with a sheet row **Open form** `settings`, **Result into** `answer` | Clicking the button opens the dialog; OK puts the typed text in the label |
+| M9-12 | Event sheet on the settings form: a row on `btn_ok > command` with **Close this form**, Result `@ent_name.text.upper()` (disable the Python handler or remove its binding first) | The main form receives the upper-cased text |
+| M9-13 | F7 with the settings tab active | The preview shows the dialog's layout; switching tabs switches the preview |
+| M9-14 | **Form → Remove form…** on `log`, confirm | The tab closes; after Ctrl+S `forms\log.form.json` and `logic\log.py` are still on disk but the project no longer lists the form |
+| M9-15 | Export (one folder) and run the exe | The dialog opens, returns its result, and the window opens, exactly as in F5 |
+
+## M10. Export polish (new)
+
+Continue in the same project. You need a small PNG (any picture, ideally about 400x250) copied to `assets\splash.png`, and an `.ico` file copied to `assets\app.ico` (any icon converter will make one from a PNG).
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M10-1 **(quick)** | **Build → Export settings…** | A dialog with Target, Icon, Splash image, Version info and Data files. Target is the toolbar's target |
+| M10-2 **(quick)** | Target Windows. Icon: Browse… → `assets\app.ico`. Splash image: `assets\splash.png`. Company `ACME`, Product `TkStudio test`, Description `Manual test`, File version `1.2.3`, Copyright `(c) me`. OK, then **Ctrl+S** | The title bar shows unsaved changes until Ctrl+S; the `.tkproj` file's `export.windows` holds these values |
+| M10-3 | Export settings → Data files → **Add file…** and pick a file outside the project | It is refused with "Data files must be inside the project folder" |
+| M10-4 **(quick)** | Make `data\notes.txt` in the project. **Add file…** → it. The row reads `data/notes.txt → data`. OK, save | In logic, `from <package>.ui._tks_support import resource_path` and `open(resource_path("data/notes.txt")).read()` works both in F5 and in the exe |
+| M10-5 **(quick)** | Export (one file, Windows). Watch Output | The log shows `version info: 1.2.3`, `splash screen: assets/splash.png`, then a `== Size report` step listing the largest parts (Python runtime, Tcl/Tk, standard library, your app…) and `First recorded build: … MB` |
+| M10-6 **(quick)** | Run the exe | The splash picture shows while it unpacks and disappears when the main window appears |
+| M10-7 | Right-click the exe → Properties → Details | File version 1.2.3, Product name `TkStudio test`, Company `ACME`, Copyright `(c) me`; the exe has your icon in Explorer |
+| M10-8 **(quick)** | Add a ~5 MB file (e.g. a big image) as another data file. Export again | The size report says `Size X MB -> Y MB (+5.0 MB)`, `Data files added: …` and `+5.0 MB data (new in this build)` (the M10 "done when") |
+| M10-9 | **Build → Size report…** | A table of packages with This build, Previous and Change (red for growth, green for shrinking) under the explanation from M10-8 |
+| M10-10 | Export once more with Mode **One folder** | The report explains that the mode changed and that one-file and one-folder sizes are not comparable |
+| M10-11 | Export with **Safe mode** ticked | The log says `safe mode: building without the default excludes`; the report says Safe mode is on and the build is usually larger (more packages) |
+| M10-12 | Open `.tkstudio\build\windows\build-history.json` | One entry per build with time, mode, size, safe_mode, excludes, data files and per-package sizes; at most 30 entries |
+| M10-13 | Export settings → Target **Linux** | Version info is greyed out (Windows only); icon and splash fields are separate from Windows' |
+| M10-14 | Set File version to `1.x` (Windows), export | Export stops with `file version '1.x' must be 1 to 4 numbers below 65536`. Set it back |
+| M10-15 | Export a build kit for Linux | `dist\linux-buildkit\` holds the spec with a `Splash(` block when a Linux splash is set, and no `version_info.txt` |

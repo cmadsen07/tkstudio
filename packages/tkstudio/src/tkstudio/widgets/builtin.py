@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from .descriptor import EventDef, PropertyDef, WidgetDescriptor, WidgetRegistry
 
-__all__ = ["BUILTIN_DESCRIPTORS", "builtin_registry"]
+__all__ = ["BUILTIN_DESCRIPTORS", "PLOT_CLASS", "builtin_registry"]
+
+#: Vendored into ``ui/_tks_plot.py`` when a form uses the Plot widget.
+PLOT_CLASS = "_tks_plot:PlotWidget"
 
 P = PropertyDef
 A, B, D, PG = "Appearance", "Behaviour", "Data", "Page"
@@ -682,6 +685,32 @@ def _build() -> list[WidgetDescriptor]:
         initial={"width": 200, "height": 150, "background": "#ffffff"},
         scrollable=True,
         size_hint=(0, 0),
+    )
+    add(
+        ("plot.Plot", PLOT_CLASS),
+        "Plot (matplotlib)",
+        "Plot",
+        "plot",
+        (
+            P("width", "int", 480, A, minimum=50, doc="Figure width in pixels"),
+            P("height", "int", 320, A, minimum=50, doc="Figure height in pixels"),
+            P("dpi", "int", 100, A, minimum=10, doc="Figure resolution (dots per inch)"),
+            P("toolbar", "bool", False, B, doc="Show matplotlib's pan/zoom/save toolbar under the plot"),
+            P("rows", "int", 1, D, minimum=1, maximum=6, doc="Subplot rows: self.<name>.axes holds rows x cols axes"),
+            P("cols", "int", 1, D, minimum=1, maximum=6, doc="Subplot columns"),
+            P("title", "str", "", D, doc="Axes title (figure title with several subplots)"),
+            P("xlabel", "str", "", D),
+            P("ylabel", "str", "", D),
+            P("grid", "bool", False, A, doc="Grid lines on every axes"),
+            P("logx", "bool", False, D, doc="Logarithmic x axis"),
+            P("logy", "bool", False, D, doc="Logarithmic y axis"),
+        ),
+        events=(CONFIGURE,),
+        requires=("tkinter", "matplotlib", "matplotlib.backends.backend_tkagg", "matplotlib.figure"),
+        pyi_hints={"hiddenimports": ("matplotlib.backends.backend_tkagg",)},
+        size_hint=(480, 320),
+        mock="plot",
+        doc="A matplotlib figure. In logic: self.<name>.ax.plot(x, y) then self.<name>.redraw().",
     )
     return out
 

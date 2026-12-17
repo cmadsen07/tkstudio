@@ -125,7 +125,7 @@ def test_event_chooser_dialog(qapp):
     assert dialog.chosen_event() == "command"  # the default is preselected
     assert "on_go" in dialog.list.item(1).text()
     assert "unbound" in dialog.list.item(0).text()
-    assert not dialog.sheet.isEnabled()
+    assert dialog.sheet.isEnabled()
     dialog.list.setCurrentRow(0)
     assert dialog.chosen_event() == "<Button-1>"
     dialog.deleteLater()

@@ -4,6 +4,8 @@ from tkstudio.widgets import BUILTIN_DESCRIPTORS, PropertyDef, WidgetDescriptor,
 from tkstudio.widgets.descriptor import EventDef
 from tkstudio.widgets.sizes import FixedMetrics, natural_size, parse_padding
 
+TK_DESCRIPTORS = [d for d in BUILTIN_DESCRIPTORS if d.category in ("tk", "ttk")]
+
 V1_TYPES = {
     "ttk.Frame",
     "ttk.Labelframe",
@@ -38,10 +40,10 @@ V1_TYPES = {
 
 def test_builtin_set_covers_spec():
     reg = builtin_registry()
-    assert {d.type_id for d in reg} == V1_TYPES
+    assert {d.type_id for d in reg} == V1_TYPES | {"plot.Plot"}
 
 
-@pytest.mark.parametrize("desc", BUILTIN_DESCRIPTORS, ids=lambda d: d.type_id)
+@pytest.mark.parametrize("desc", TK_DESCRIPTORS, ids=lambda d: d.type_id)
 def test_descriptor_consistency(desc):
     assert desc.category in ("tk", "ttk")
     assert desc.name_prefix.isidentifier()
@@ -93,7 +95,7 @@ def test_registry_search_and_categories():
     assert {d.type_id for d in reg.search("combo")} == {"ttk.Combobox"}
     cats = reg.by_category()
     assert len(cats["ttk"]) == 16 and len(cats["tk"]) == 12
-    assert cats["Plot"] == [] and cats["Custom"] == []
+    assert [d.type_id for d in cats["Plot"]] == ["plot.Plot"] and cats["Custom"] == []
 
 
 def test_descriptor_validation():

@@ -9,7 +9,7 @@
     tkstudio imports <project> [--json]             refresh and show the tracked imports (writes the lock)
     tkstudio venv <project> [--install PKG ...]     create or update the dev venv, optionally adding packages
     tkstudio export <project> [--target windows|linux] [--mode onefile|onedir] [--console | --no-console]
-                    [--no-smoke] [--archive] [--kit]
+                    [--no-smoke] [--archive] [--kit] [--safe-mode]
 
 Exit codes: 0 ok, 1 validation errors, 2 usage or load error.
 """
@@ -67,10 +67,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _cmd_generate(args: argparse.Namespace) -> int:
     from .codegen import generate_project
-    from .widgets.builtin import builtin_registry
+    from .widgets.custom import folder_registry
 
     folder = ProjectFolder.open(Path(args.project))
-    report = generate_project(folder, builtin_registry())
+    report = generate_project(folder, folder_registry(folder))
     for rel in report.written:
         print(f"  wrote {rel}")
     for rel, names in report.stubs_added.items():
@@ -93,10 +93,10 @@ def _emit(args: argparse.Namespace, payload: object) -> None:
 
 def _cmd_imports(args: argparse.Namespace) -> int:
     from .imports import refresh, summary
-    from .widgets.builtin import builtin_registry
+    from .widgets.custom import folder_registry
 
     folder = ProjectFolder.open(Path(args.project))
-    result = refresh(folder, builtin_registry())
+    result = refresh(folder, folder_registry(folder))
     if args.json:
         rows = [
             {**row.entry.to_dict(), "version": row.version, "size": row.size, "why": row.why} for row in result.rows
@@ -116,10 +116,10 @@ def _cmd_imports(args: argparse.Namespace) -> int:
 
 def _cmd_venv(args: argparse.Namespace) -> int:
     from .export.devenv import ensure_dev_venv
-    from .widgets.builtin import builtin_registry
+    from .widgets.custom import folder_registry
 
     folder = ProjectFolder.open(Path(args.project))
-    python = ensure_dev_venv(folder, builtin_registry(), install=args.install, log=_print_flush)
+    python = ensure_dev_venv(folder, folder_registry(folder), install=args.install, log=_print_flush)
     print(f"{folder.project.name}: dev venv ready at {python}")
     _emit(args, {"python": str(python)})
     return 0
@@ -131,7 +131,7 @@ def _print_flush(line: str) -> None:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     from .export import ExportOptions, export_project, host_target
-    from .widgets.builtin import builtin_registry
+    from .widgets.custom import folder_registry
 
     folder = ProjectFolder.open(Path(args.project))
     options = ExportOptions(
@@ -142,8 +142,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
         archive=args.archive,
         kit=True if args.kit else None,
         generate=not args.no_generate,
+        safe_mode=args.safe_mode,
     )
-    result = export_project(folder, builtin_registry(), options, log=_print_flush)
+    result = export_project(folder, folder_registry(folder), options, log=_print_flush)
     status = "ok" if result.ok else "FAILED"
     print(f"{folder.project.name}: export {status} in {result.seconds:.0f} s; log: {result.log_file}")
     _emit(args, result.to_dict())
@@ -212,6 +213,9 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("--no-smoke", action="store_true", help="skip the smoke test")
     exp.add_argument("--archive", action="store_true", help="also pack the result as .zip or .tar.gz")
     exp.add_argument("--kit", action="store_true", help="write a build kit even for this machine's OS")
+    exp.add_argument(
+        "--safe-mode", action="store_true", help="build without the default excludes (when an exclude breaks a library)"
+    )
     exp.add_argument("--no-generate", action="store_true", help="do not regenerate code first")
     exp.add_argument("--emit-result", action="store_true", help=argparse.SUPPRESS)
     exp.set_defaults(func=_cmd_export)
