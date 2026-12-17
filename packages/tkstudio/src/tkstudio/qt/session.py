@@ -214,6 +214,28 @@ class ProjectSession(QObject):
     def name(self) -> str:
         return self.folder.project.name
 
+    def add_form(self, form_id: str, class_name: str, kind: str = "dialog", title: str = "") -> FormSession:
+        """Add a new empty form (``toplevel`` or ``dialog``); saved with the project."""
+        if kind not in ("toplevel", "dialog"):
+            raise ValueError("a new form is a toplevel window or a dialog")
+        if any(fs.form.meta.class_name == class_name for fs in self.forms.values()):
+            raise ValueError(f"class {class_name!r} is already used by another form")
+        form = Form.new(form_id, class_name, kind=kind, title=title or form_id)
+        if kind == "dialog":
+            form.meta.size = (360, 200)
+            form.meta.resizable = (False, False)
+        self.folder.add_form(form)
+        fs = FormSession(self, form_id, form)
+        self.forms[form_id] = fs
+        self.mark_settings_dirty()
+        return fs
+
+    def remove_form(self, form_id: str) -> None:
+        """Take a form out of the project; its files stay on disk."""
+        self.folder.remove_form(form_id)
+        del self.forms[form_id]
+        self.mark_settings_dirty()
+
     @property
     def entry(self) -> FormSession:
         return self.forms[self.folder.project.entry_form]

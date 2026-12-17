@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import tkinter as tk
 from collections.abc import Callable
 from typing import Any, ClassVar
 
@@ -30,6 +31,12 @@ class FormBase:
 
     #: The form's id (``main`` for ``forms/main.form.json``).
     _tks_form: ClassVar[str] = ""
+    #: ``root`` (the entry window), ``toplevel`` (a second window) or ``dialog`` (modal, returns a result).
+    _tks_kind: ClassVar[str] = "root"
+    #: What a dialog hands back to the form that opened it (see :meth:`close_form`).
+    result: Any = None
+    #: The form whose :meth:`open_form` opened this one; ``None`` for the entry form.
+    opener: Any = None
     #: Name of the form's root container; form events are keyed by it.
     _tks_root: ClassVar[str] = ""
     _tks_uids: ClassVar[dict[str, str]] = {}
@@ -101,6 +108,41 @@ class FormBase:
             master.bind("<Destroy>", untrace, add="+")
         traces.append((var, name))
         return name
+
+    # ------------------------------------------------------------ multiple forms
+
+    def open_form(self, form_class: type, *, modal: bool | None = None, **kwargs: Any) -> Any:
+        """Open another form in a new ``Toplevel`` window.
+
+        ``form_class`` is the other form's logic class (``from myapp.logic.settings import
+        SettingsDialog``). A ``dialog`` form (or ``modal=True``) is modal: this call waits
+        until it closes and returns its :attr:`result`. Any other form opens beside this
+        one and the call returns the new form. Extra keyword arguments become attributes
+        of the new form before its ``opened`` event, e.g. ``open_form(Settings, user=name)``.
+        """
+        top = tk.Toplevel(self.master)
+        if modal is None:
+            modal = getattr(form_class, "_tks_kind", "toplevel") == "dialog"
+        form = form_class.__new__(form_class)
+        form.opener = self
+        for key, value in kwargs.items():
+            setattr(form, key, value)
+        form.__init__(top, app=getattr(self, "app", None))
+        if not modal:
+            return form
+        top.transient(self.master.winfo_toplevel())
+        top.wait_visibility()
+        with contextlib.suppress(tk.TclError):  # another grab may be active
+            top.grab_set()
+        top.focus_set()
+        self.master.wait_window(top)
+        return form.result
+
+    def close_form(self, result: Any = None) -> None:
+        """Close this form's window. For a dialog, ``result`` is what :meth:`open_form` returns."""
+        if result is not None:
+            self.result = result
+        self.master.destroy()
 
     def _tks_close(self) -> None:
         """WM_DELETE_WINDOW: a ``closing`` handler that returns ``False`` keeps the window open."""

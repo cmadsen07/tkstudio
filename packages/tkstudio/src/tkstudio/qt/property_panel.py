@@ -276,8 +276,17 @@ class PropertyPanel(QWidget):
                 f"resizable {axis}",
                 self._bind(f"form:resizable_{axis}", editor, lambda i=i: form.meta.resizable[i], set_res),
             )
-        kind = QLineEdit(meta.kind)
-        kind.setReadOnly(True)
+        if meta.id == s.project.folder.project.entry_form:
+            kind = QLineEdit(meta.kind)
+            kind.setReadOnly(True)
+            kind.setToolTip("The entry form is the app's main window (kind root)")
+        else:
+            kind = QComboBox()
+            kind.addItems(["toplevel", "dialog"])
+            kind.setCurrentText(meta.kind if meta.kind != "root" else "toplevel")
+            kind.setToolTip("dialog: modal, open_form() waits and returns its result; toplevel: a second window")
+            kind.currentTextChanged.connect(lambda v: v != form.meta.kind and s.push(SetFormMeta(form, "kind", v)))
+            self.editors["form:kind"] = kind
         g.addRow("kind", kind)
         theme = QComboBox()
         theme.addItems(TTK_THEMES)

@@ -52,7 +52,7 @@ from .build import IMPORT_PROBLEM_CODES, BuildMixin
 from .canvas import FormView
 from .code_editor import CodePane
 from .menubar_editor import MenubarEditor
-from .new_project import NewProjectDialog
+from .new_project import NewFormDialog, NewProjectDialog
 from .object_tree import ObjectTree
 from .output import OutputPanel
 from .palette import MENUBAR_TYPE, Palette
@@ -221,6 +221,10 @@ class MainWindow(BuildMixin, QMainWindow):
         self.a_select_parent = self._act("Select &parent", self.select_parent, "Ctrl+Up")
         self.a_rename = self._act("&Rename", self.rename_selected, "F2")
         self.a_menubar = self._act("Edit &menubar…", self.edit_menubar)
+        self.a_new_form = self._act("New form…", self.new_form, "Ctrl+Shift+N", "Add a window or dialog to the project")
+        self.a_remove_form = self._act(
+            "Remove form…", self.remove_form, tip="Take the current form out of the project (files stay on disk)"
+        )
         self.a_custom_folder = self._act(
             "Add custom widget folder…",
             self.add_custom_widget_folder,
@@ -334,6 +338,8 @@ class MainWindow(BuildMixin, QMainWindow):
         e.addSeparator()
         e.addActions([self.a_select_parent, self.a_rename])
         f = mb.addMenu("F&orm")
+        f.addActions([self.a_new_form, self.a_remove_form])
+        f.addSeparator()
         f.addAction(self.a_menubar)
         f.addSeparator()
         f.addActions([self.a_custom_folder, self.a_reload_widgets])
@@ -403,19 +409,7 @@ class MainWindow(BuildMixin, QMainWindow):
         self.tabs.blockSignals(True)
         self.tabs.clear()
         for fid, fs in session.forms.items():
-            view = FormView(fs)
-            view.status.connect(self.show_status)
-            fs.error.connect(self.show_status)
-            fs.changed.connect(self._schedule_problems)
-            fs.changed.connect(lambda fid=fid: self._form_changed(fid))
-            fs.changed.connect(self._sync_actions)
-            fs.selection_changed.connect(self._sync_actions)
-            fs.selection_changed.connect(lambda fid=fid: self._send_highlight(fid))
-            fs.bridge.changed.connect(self._sync_actions)
-            fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
-            self.views[fid] = view
-            index = self.tabs.addTab(view, f"{fs.form.meta.class_name} ({fid})")
-            self._unclosable(index)
+            self._add_form_view(fid, fs)
         self.tabs.blockSignals(False)
         session.dirty_changed.connect(lambda _d: self._update_title())
         index = (
@@ -429,6 +423,73 @@ class MainWindow(BuildMixin, QMainWindow):
         self._build_project_loaded()
         self.update_problems()
         self._update_title()
+
+    def _add_form_view(self, fid: str, fs: FormSession) -> FormView:
+        """A canvas tab for the form, placed after the other form tabs (code tabs come last)."""
+        view = FormView(fs)
+        view.status.connect(self.show_status)
+        fs.error.connect(self.show_status)
+        fs.changed.connect(self._schedule_problems)
+        fs.changed.connect(lambda fid=fid: self._form_changed(fid))
+        fs.changed.connect(self._sync_actions)
+        fs.selection_changed.connect(self._sync_actions)
+        fs.selection_changed.connect(lambda fid=fid: self._send_highlight(fid))
+        fs.bridge.changed.connect(self._sync_actions)
+        fs.handler_requested.connect(lambda handler, target, fid=fid: self.open_handler(fid, handler, target))
+        index = self.tabs.insertTab(len(self.views), view, f"{fs.form.meta.class_name} ({fid})")
+        self.views[fid] = view
+        self._unclosable(index)
+        return view
+
+    def new_form(self, spec: tuple[str, str, str, str] | None = None) -> str | None:
+        """Add a form (``spec`` = id, class name, kind, title; asks when ``None``). Returns its id."""
+        if self.project is None:
+            return None
+        if spec is None:
+            dialog = NewFormDialog(set(self.project.forms), self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            spec = dialog.value()
+        fid, class_name, kind, title = spec
+        try:
+            fs = self.project.add_form(fid, class_name, kind, title)
+        except ValueError as exc:
+            self.show_status(f"Cannot add the form: {exc}")
+            return None
+        view = self._add_form_view(fid, fs)
+        self.tabs.setCurrentWidget(view)
+        self._update_title()
+        self.update_problems()
+        self.show_status(f"Added form {fid} ({kind}); save to create logic/{fid}.py")
+        return fid
+
+    def remove_form(self, fid: str | None = None, confirm: bool = True) -> bool:
+        """Take a form out of the project. Its form file and code stay on disk."""
+        if self.project is None:
+            return False
+        fid = fid or (self.current.form_id if self.current is not None else None)
+        if fid is None or fid not in self.project.forms:
+            return False
+        if fid == self.project.folder.project.entry_form:
+            self.show_status("The entry form cannot be removed")
+            return False
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "Remove form",
+                f"Remove form {fid} from the project?\n\nIts form file and Python files stay on disk; "
+                "you can delete them yourself.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        view = self.views.pop(fid)
+        self.tabs.removeTab(self.tabs.indexOf(view))
+        view.deleteLater()
+        self.project.remove_form(fid)
+        self._update_title()
+        self.update_problems()
+        self.show_status(f"Removed form {fid} from the project (files kept)")
+        return True
 
     def _teardown(self) -> None:
         self.stop_runners(wait=True)

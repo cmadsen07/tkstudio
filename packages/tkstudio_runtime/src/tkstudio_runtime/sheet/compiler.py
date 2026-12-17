@@ -46,8 +46,8 @@ ACTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "msg.show": (("title", "message"), ("level",)),
     "msg.ask": (("title", "message"), ("var",)),
     "call": ((), ("method",)),
-    "form.open": ((), ("form",)),
-    "form.close": ((), ()),
+    "form.open": ((), ("form", "into")),
+    "form.close": (("result",), ()),
     "stop": ((), ()),
 }
 
@@ -291,9 +291,17 @@ class _RowCompiler:
             if target is None:
                 raise ExprError(f"form.open: form {form!r} cannot be opened")
             module, cls = target
-            return [f"from {module} import {cls}", f"self.open_form({cls})"]
+            into = action.get("into")
+            if not into:
+                return [f"from {module} import {cls}", f"self.open_form({cls})"]
+            owner = self.owner(into, "form.open")
+            h.add("sheet_set_var")
+            return [f"from {module} import {cls}", f"sheet_set_var({owner}, {into!r}, self.open_form({cls}))"]
         if do == "form.close":
-            return ["self.close_form()"]
+            result = action.get("result")
+            if result is None or (isinstance(result, str) and not result.strip()):
+                return ["self.close_form()"]
+            return [f"self.close_form({self.expr(result, 'result')})"]
         if do == "stop":
             h.add("STOP")
             return ["return STOP"]

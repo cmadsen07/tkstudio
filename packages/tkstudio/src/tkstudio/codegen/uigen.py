@@ -251,6 +251,8 @@ class _UIGenerator:
         out.line(1, f'"""Widgets of the {form.meta.class_name} form. Handlers live in the logic class."""')
         out.line(0)
         out.line(1, f"_tks_form = {py_literal(form.meta.id)}")
+        if form.meta.kind != "root":
+            out.line(1, f"_tks_kind = {py_literal(form.meta.kind)}")
         out.line(1, f"_tks_root = {py_literal(form.root.name)}")
         out.line(1, "_tks_uids = {  # dev hook; stripped on export")
         for node in form.widgets():

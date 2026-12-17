@@ -216,3 +216,25 @@ Install matplotlib into TkStudio's Python first: `python -m pip install matplotl
 | M8-12 | F5 | A real red (or green) dot shows in the running app; F7 shows it in the preview too |
 | M8-13 | Break the descriptor (e.g. delete the `"class"` line), **Form → Reload custom widgets** | Problems lists `custom widget mywidgets/led.widget.json: "class" must be "module:Class"…`; the LED on the form stays as an unknown-type box. Undo the break and reload |
 | M8-14 | Export and run the exe | The LED shows in the exe (the folder is copied into the build) |
+
+## M9. Several forms, windows and dialogs (new)
+
+Continue in the same project. The main form needs a Button `btn_settings` (text `Settings…`) and a Label `lbl_name`.
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M9-1 **(quick)** | **Form → New form…** (Ctrl+Shift+N). Form id `settings`, Kind **Dialog** | The class name fills in as `SettingsDialog`. OK adds a tab `SettingsDialog (settings)` next to the main form tab (before any code tabs); the form is 360x200 and not resizable |
+| M9-2 | Try **New form…** again with id `main`, then with id `Bad Id` | A red message refuses each (already exists / must be lowercase) |
+| M9-3 **(quick)** | On the settings form add an Entry `ent_name`, Buttons `btn_ok` (OK) and `btn_cancel` (Cancel). Bind `btn_ok` → `command`, `btn_cancel` → `command`, and the form's `opened` event. **Ctrl+S** | `logic\settings.py` appears with class `SettingsDialog` and three stubs |
+| M9-4 **(quick)** | In `settings.py`: `on_frm_root_opened`: `self.ent_name.insert(0, getattr(self, "start", ""))`; `on_btn_ok_command`: `self.close_form(self.ent_name.get())`; `on_btn_cancel_command`: `self.close_form()` | Saved without problems |
+| M9-5 **(quick)** | In `logic\main.py`, `on_btn_settings_command`: `from <package>.logic.settings import SettingsDialog`, then `name = self.open_form(SettingsDialog, start="Ada")` and `self.lbl_name.configure(text=f"Name: {name}")` | Saved without problems |
+| M9-6 **(quick)** | **F5**, click **Settings…** | A modal dialog titled `settings` opens over the main window with `Ada` in the entry; the main window ignores clicks while it is open |
+| M9-7 **(quick)** | Type `Grace`, click OK | The dialog closes and the label reads `Name: Grace` (the M9 "done when") |
+| M9-8 | Open it again and click Cancel (or the window's X) | The label reads `Name: None` |
+| M9-9 | Select the settings form's root, Properties → **kind** | A dropdown with `toplevel` and `dialog`; on the main form the kind is read-only `root` |
+| M9-10 | **New form…** id `log`, Kind **Window**. In main add a button whose handler does `from <package>.logic.log import LogWindow` and `self.log = self.open_form(LogWindow)` | F5: clicking it opens a second, non-modal window; both windows work; closing the log window leaves the app running |
+| M9-11 | Event sheet route: main form variable `answer` (str), a Label bound to it, a Button `btn_ask` with a sheet row **Open form** `settings`, **Result into** `answer` | Clicking the button opens the dialog; OK puts the typed text in the label |
+| M9-12 | Event sheet on the settings form: a row on `btn_ok > command` with **Close this form**, Result `@ent_name.text.upper()` (disable the Python handler or remove its binding first) | The main form receives the upper-cased text |
+| M9-13 | F7 with the settings tab active | The preview shows the dialog's layout; switching tabs switches the preview |
+| M9-14 | **Form → Remove form…** on `log`, confirm | The tab closes; after Ctrl+S `forms\log.form.json` and `logic\log.py` are still on disk but the project no longer lists the form |
+| M9-15 | Export (one folder) and run the exe | The dialog opens, returns its result, and the window opens, exactly as in F5 |

@@ -112,7 +112,11 @@ def describe_action(fs: FormSession, action: dict[str, Any]) -> str:
     if do == "call":
         return f"self.{action.get('method')}()"
     if do == "form.open":
-        return f"open form {action.get('form')}"
+        into = action.get("into")
+        return f"${into} = open form {action.get('form')}" if into else f"open form {action.get('form')}"
+    if do == "form.close":
+        result = action.get("result")
+        return f"close this form with result {result}" if result else "close this form"
     return do
 
 
@@ -168,6 +172,13 @@ class ActionDialog(QDialog):
                 edit.setPlaceholderText("a method of the logic class, for example refresh")
                 self.fields[key] = edit
                 form.addRow("Method", edit)
+            elif key == "into":
+                combo = QComboBox()
+                combo.addItems(["", *variables])
+                combo.setCurrentText(str(self.action.get("into") or ""))
+                combo.setToolTip("A dialog's result goes into this variable (empty: ignore the result)")
+                self.fields[key] = combo
+                form.addRow("Result into", combo)
             elif key == "form":
                 combo = QComboBox()
                 combo.addItems([fid for fid in fs.project.forms if fid != fs.form_id])
@@ -195,6 +206,8 @@ class ActionDialog(QDialog):
                 out[key] = editor.currentData() if key == "uid" else editor.currentText()
             else:
                 out[key] = editor.text()
+            if key in ("into", "result") and not out[key]:
+                del out[key]  # optional
         return out
 
 

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ..codegen.naming import ui_module
 from ..codegen.project import analyze_project, generate_project
 from ..imports.lock import ImportsLock
 from ..imports.tracker import TrackResult, refresh
@@ -351,7 +352,9 @@ class _Export:
             icon = f"data/icon/{icon_src.name}"
 
         package = self.folder.project.package
-        hidden = [*lock.hiddenimports(), package, f"{package}.__main__", f"{package}.app"]
+        # Every form's logic and UI module: forms opened with open_form() are imported inside methods.
+        forms = [m for fid in self.folder.forms for m in (f"{package}.logic.{fid}", f"{package}.ui.{ui_module(fid)}")]
+        hidden = [*lock.hiddenimports(), package, f"{package}.__main__", f"{package}.app", *forms]
         spec = generate_spec(
             SpecOptions(
                 name=self.name,

@@ -4,7 +4,7 @@ A visual GUI builder for tkinter, inspired by Clickteam Fusion. You design forms
 
 The full specification lives in the TkStudio spec doc. This repository follows its milestones.
 
-## Status: M8 (plot and custom widgets)
+## Status: M9 (several forms)
 
 | Area | State |
 | --- | --- |
@@ -35,7 +35,8 @@ The full specification lives in the TkStudio spec doc. This repository follows i
 | Event sheet in wire mode, convert a row to a Python handler | done |
 | Plot widget (matplotlib TkAgg) with subplots, labels, grid, log axes and toolbar; vendored only when used | done |
 | Custom widgets from `*.widget.json` descriptors in project folders (palette group Custom) | done |
-| Multiple forms, dialogs with results (M9) | next |
+| Several forms: Toplevel windows and modal dialogs, `open_form()` / `close_form(result)`, sheet actions Open form and Close this form | done |
+| Export polish: version info, data files, splash, size report and history, safe mode (M10) | next |
 
 ## Layout
 
