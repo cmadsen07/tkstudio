@@ -238,3 +238,25 @@ Continue in the same project. The main form needs a Button `btn_settings` (text 
 | M9-13 | F7 with the settings tab active | The preview shows the dialog's layout; switching tabs switches the preview |
 | M9-14 | **Form → Remove form…** on `log`, confirm | The tab closes; after Ctrl+S `forms\log.form.json` and `logic\log.py` are still on disk but the project no longer lists the form |
 | M9-15 | Export (one folder) and run the exe | The dialog opens, returns its result, and the window opens, exactly as in F5 |
+
+## M10. Export polish (new)
+
+Continue in the same project. You need a small PNG (any picture, ideally about 400x250) copied to `assets\splash.png`, and an `.ico` file copied to `assets\app.ico` (any icon converter will make one from a PNG).
+
+| # | Action | Expected |
+| --- | --- | --- |
+| M10-1 **(quick)** | **Build → Export settings…** | A dialog with Target, Icon, Splash image, Version info and Data files. Target is the toolbar's target |
+| M10-2 **(quick)** | Target Windows. Icon: Browse… → `assets\app.ico`. Splash image: `assets\splash.png`. Company `ACME`, Product `TkStudio test`, Description `Manual test`, File version `1.2.3`, Copyright `(c) me`. OK, then **Ctrl+S** | The title bar shows unsaved changes until Ctrl+S; the `.tkproj` file's `export.windows` holds these values |
+| M10-3 | Export settings → Data files → **Add file…** and pick a file outside the project | It is refused with "Data files must be inside the project folder" |
+| M10-4 **(quick)** | Make `data\notes.txt` in the project. **Add file…** → it. The row reads `data/notes.txt → data`. OK, save | In logic, `from <package>.ui._tks_support import resource_path` and `open(resource_path("data/notes.txt")).read()` works both in F5 and in the exe |
+| M10-5 **(quick)** | Export (one file, Windows). Watch Output | The log shows `version info: 1.2.3`, `splash screen: assets/splash.png`, then a `== Size report` step listing the largest parts (Python runtime, Tcl/Tk, standard library, your app…) and `First recorded build: … MB` |
+| M10-6 **(quick)** | Run the exe | The splash picture shows while it unpacks and disappears when the main window appears |
+| M10-7 | Right-click the exe → Properties → Details | File version 1.2.3, Product name `TkStudio test`, Company `ACME`, Copyright `(c) me`; the exe has your icon in Explorer |
+| M10-8 **(quick)** | Add a ~5 MB file (e.g. a big image) as another data file. Export again | The size report says `Size X MB -> Y MB (+5.0 MB)`, `Data files added: …` and `+5.0 MB data (new in this build)` (the M10 "done when") |
+| M10-9 | **Build → Size report…** | A table of packages with This build, Previous and Change (red for growth, green for shrinking) under the explanation from M10-8 |
+| M10-10 | Export once more with Mode **One folder** | The report explains that the mode changed and that one-file and one-folder sizes are not comparable |
+| M10-11 | Export with **Safe mode** ticked | The log says `safe mode: building without the default excludes`; the report says Safe mode is on and the build is usually larger (more packages) |
+| M10-12 | Open `.tkstudio\build\windows\build-history.json` | One entry per build with time, mode, size, safe_mode, excludes, data files and per-package sizes; at most 30 entries |
+| M10-13 | Export settings → Target **Linux** | Version info is greyed out (Windows only); icon and splash fields are separate from Windows' |
+| M10-14 | Set File version to `1.x` (Windows), export | Export stops with `file version '1.x' must be 1 to 4 numbers below 65536`. Set it back |
+| M10-15 | Export a build kit for Linux | `dist\linux-buildkit\` holds the spec with a `Splash(` block when a Linux splash is set, and no `version_info.txt` |

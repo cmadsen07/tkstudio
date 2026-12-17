@@ -9,7 +9,7 @@
     tkstudio imports <project> [--json]             refresh and show the tracked imports (writes the lock)
     tkstudio venv <project> [--install PKG ...]     create or update the dev venv, optionally adding packages
     tkstudio export <project> [--target windows|linux] [--mode onefile|onedir] [--console | --no-console]
-                    [--no-smoke] [--archive] [--kit]
+                    [--no-smoke] [--archive] [--kit] [--safe-mode]
 
 Exit codes: 0 ok, 1 validation errors, 2 usage or load error.
 """
@@ -142,6 +142,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
         archive=args.archive,
         kit=True if args.kit else None,
         generate=not args.no_generate,
+        safe_mode=args.safe_mode,
     )
     result = export_project(folder, folder_registry(folder), options, log=_print_flush)
     status = "ok" if result.ok else "FAILED"
@@ -212,6 +213,9 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("--no-smoke", action="store_true", help="skip the smoke test")
     exp.add_argument("--archive", action="store_true", help="also pack the result as .zip or .tar.gz")
     exp.add_argument("--kit", action="store_true", help="write a build kit even for this machine's OS")
+    exp.add_argument(
+        "--safe-mode", action="store_true", help="build without the default excludes (when an exclude breaks a library)"
+    )
     exp.add_argument("--no-generate", action="store_true", help="do not regenerate code first")
     exp.add_argument("--emit-result", action="store_true", help=argparse.SUPPRESS)
     exp.set_defaults(func=_cmd_export)

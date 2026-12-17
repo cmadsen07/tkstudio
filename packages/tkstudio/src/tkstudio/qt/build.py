@@ -17,11 +17,14 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QDialog, QDockWidget, QInputDialog, QMessageBox
 
 from ..export import ExportOptions, ExportResult, host_target
+from ..export.pipeline import build_dir
+from ..export.report import load_history
 from ..export.venv import dev_python, dev_venv_dir
 from ..imports import ImportsLock, TrackResult, load_lock, pip_name, record_trace, save_lock
 from ..model.errors import ModelError
 from ..model.validation import Problem
 from .export_dialog import TARGET_LABELS, ExportDialog
+from .export_settings import ExportSettingsDialog, SizeReportDialog
 from .imports_panel import ImportsPanel
 from .jobs import Job, JobOutcome, JobRunner, cli_args
 
@@ -329,11 +332,43 @@ class BuildMixin:
             args.append("--archive")
         if options.kit:
             args.append("--kit")
+        if options.safe_mode:
+            args.append("--safe-mode")
         self.export_problems = []
         self.update_problems()  # type: ignore[attr-defined]
         return self._start_job(
             f"Export for {TARGET_LABELS.get(options.target, options.target)}", cli_args("export", *args)
         )
+
+    def export_settings(self, accept: bool | None = None) -> ExportSettingsDialog | None:
+        """Edit icon, splash, version info and data files of each target (``accept`` skips the dialog in tests)."""
+        if self.project is None:
+            return None
+        folder = self.project.folder
+        dialog = ExportSettingsDialog(folder.project, folder.root, self.export_target(), self)  # type: ignore[arg-type]
+        if accept is None:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        else:
+            accepted = accept
+        if not accepted:
+            return dialog
+        for target, profile in dialog.result_profiles().items():
+            folder.project.export[target] = profile
+        self.project.mark_settings_dirty()
+        self._update_title()  # type: ignore[attr-defined]
+        self.show_status("Export settings changed; they are saved with the project")  # type: ignore[attr-defined]
+        return dialog
+
+    def size_report(self, show: bool = True) -> SizeReportDialog | None:
+        """The latest build of the selected target by package, compared with the build before it."""
+        if self.project is None:
+            return None
+        history = load_history(build_dir(self.project.folder.root, self.export_target()))
+        dialog = SizeReportDialog(history, self)  # type: ignore[arg-type]
+        if show:
+            dialog.show()
+        self._size_dialog = dialog
+        return dialog
 
     def export_again(self) -> Job | None:
         """Repeat the last export (or export for the selected target with the profile's settings)."""

@@ -212,7 +212,17 @@ def test_support_source_is_valid_and_self_contained():
         elif isinstance(node, ast.ImportFrom):
             modules.add((node.module or "").split(".")[0])
     assert "tkstudio_runtime" not in modules
-    assert modules <= {"__future__", "contextlib", "os", "sys", "pathlib", "typing", "collections", "tkinter"}
+    assert modules <= {
+        "__future__",
+        "contextlib",
+        "importlib",
+        "os",
+        "sys",
+        "pathlib",
+        "typing",
+        "collections",
+        "tkinter",
+    }
     names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     assert {"resource_path", "safe_get", "FormBase"} <= names
 

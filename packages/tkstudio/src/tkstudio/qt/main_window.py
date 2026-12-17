@@ -302,6 +302,12 @@ class MainWindow(BuildMixin, QMainWindow):
             "&Cancel build", self.cancel_job, tip="Stop the running venv, install or export step"
         )
         self.a_open_dist = self._act("Open e&xport folder", self.open_export_folder)
+        self.a_export_settings = self._act(
+            "Export settings…", self.export_settings, tip="Icon, splash image, version info and data files per target"
+        )
+        self.a_size_report = self._act(
+            "Size report…", self.size_report, tip="What is in the last build and why its size changed"
+        )
         self.a_refresh_imports = self._act(
             "&Refresh imports", self.refresh_imports, tip="Scan the code again and update imports.lock.json"
         )
@@ -365,6 +371,8 @@ class MainWindow(BuildMixin, QMainWindow):
         r.addAction(self.a_clear_output)
         b = mb.addMenu("&Build")
         b.addActions([self.a_export, self.a_export_again, self.a_cancel_job])
+        b.addSeparator()
+        b.addActions([self.a_export_settings, self.a_size_report])
         b.addSeparator()
         b.addActions([self.a_refresh_imports, self.a_dev_venv])
         b.addSeparator()
@@ -698,6 +706,8 @@ class MainWindow(BuildMixin, QMainWindow):
             act.setEnabled(self.project is not None and not busy)
         self.a_refresh_imports.setEnabled(self.project is not None)
         self.a_open_dist.setEnabled(self.project is not None)
+        self.a_export_settings.setEnabled(self.project is not None)
+        self.a_size_report.setEnabled(self.project is not None)
         self.a_cancel_job.setEnabled(busy)
         self._update_status()
 

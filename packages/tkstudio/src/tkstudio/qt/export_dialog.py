@@ -39,6 +39,9 @@ class ExportDialog(QDialog):
         self.smoke = QCheckBox("Run the smoke test after building")
         self.smoke.setChecked(True)
         self.archive = QCheckBox("Also pack the result as .zip / .tar.gz")
+        self.safe_mode = QCheckBox(
+            "Safe mode: skip the default excludes (try this if the exe fails to import a library)"
+        )
         self.note = QLabel()
         self.note.setWordWrap(True)
 
@@ -48,6 +51,7 @@ class ExportDialog(QDialog):
         form.addRow("", self.console)
         form.addRow("", self.smoke)
         form.addRow("", self.archive)
+        form.addRow("", self.safe_mode)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Export")
         buttons.accepted.connect(self.accept)
@@ -89,4 +93,5 @@ class ExportDialog(QDialog):
             smoke=self.smoke.isChecked(),
             archive=self.archive.isChecked(),
             generate=False,
+            safe_mode=self.safe_mode.isChecked(),
         )

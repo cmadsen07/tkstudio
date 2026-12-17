@@ -31,7 +31,8 @@ from ..model.project import EXPORT_MODES, EXPORT_TARGETS, ExportProfile
 from ..model.validation import ERROR, WARNING, Problem
 from ..widgets.descriptor import WidgetRegistry
 from .flatten import ENTRY_SCRIPT, ENV_SMOKE_LOG, flatten, verify
-from .spec import SpecOptions, app_name, generate_spec
+from .report import HISTORY_FILE, BuildRecord, append_history, explain, fmt_size, load_history, size_report
+from .spec import SpecOptions, app_name, generate_spec, version_file_text
 from .venv import Cancel, Cancelled, CommandError, Log, create_venv, host_target, install, run_logged, venv_python
 
 __all__ = [
@@ -50,6 +51,8 @@ __all__ = [
 
 BUILD_DIR = ".tkstudio/build"
 DIST_DIR = "dist"
+#: Windows version resource in the build folder.
+VERSION_FILE = "version_info.txt"
 #: PyInstaller pinned for build venvs and build kits. TKSTUDIO_PYINSTALLER overrides it.
 PYINSTALLER_REQUIREMENT = os.environ.get("TKSTUDIO_PYINSTALLER", "pyinstaller==6.22.3")
 ENV_SMOKE = "TKSTUDIO_SMOKE"
@@ -69,6 +72,9 @@ class ExportOptions:
     kit: bool | None = None
     #: Regenerate code first (the CLI does; the designer has just saved).
     generate: bool = True
+    #: Build without the default excludes (only the Imports panel's manual excludes), as a fallback
+    #: when an exclude breaks a library.
+    safe_mode: bool = False
 
 
 @dataclass
@@ -84,6 +90,10 @@ class ExportResult:
     size: int | None = None
     log_file: Path | None = None
     seconds: float = 0.0
+    #: Estimated bytes per bundled package (full builds), largest first.
+    groups: dict[str, int] = field(default_factory=dict)
+    #: Why the size differs from the previous build of the target, in sentences.
+    explanation: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
@@ -289,6 +299,26 @@ class _Export:
                 problems.append(Problem(ERROR, "export-icon", f"icon {icon} does not exist", file=icon))
             elif self.target == "windows" and path.suffix.lower() != ".ico":
                 problems.append(Problem(ERROR, "export-icon", f"the Windows icon must be an .ico file, not {icon}"))
+        splash = self.profile.splash
+        if splash:
+            path = _posix(splash)
+            if path is None or not (self.folder.root / path).is_file():
+                problems.append(Problem(ERROR, "export-splash", f"splash image {splash} does not exist", file=splash))
+            elif path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif"):
+                problems.append(
+                    Problem(ERROR, "export-splash", f"the splash image must be a PNG, JPEG or GIF: {splash}")
+                )
+        info = self.profile.version_info
+        if self.target == "windows" and info.file_version:
+            parts = info.file_version.split(".")
+            if not 1 <= len(parts) <= 4 or not all(p.isdigit() and int(p) < 65536 for p in parts):
+                problems.append(
+                    Problem(
+                        ERROR,
+                        "export-version",
+                        f"file version {info.file_version!r} must be 1 to 4 numbers below 65536, like 1.2.0",
+                    )
+                )
         _, data_problems = plan_datas(self.folder, self.profile)
         problems.extend(data_problems)
         lock = tracked.lock
@@ -350,6 +380,28 @@ class _Export:
             icon_copy.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(icon_src, icon_copy)
             icon = f"data/icon/{icon_src.name}"
+        splash = None
+        if self.profile.splash:
+            splash_src = self.folder.root / self.profile.splash
+            splash_copy = data / "splash" / splash_src.name
+            splash_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(splash_src, splash_copy)
+            splash = f"data/splash/{splash_src.name}"
+            self.log(f"splash screen: {self.profile.splash} (closes when the first form is built)")
+        version_file = None
+        version_path = self.build / VERSION_FILE
+        if self.target == "windows":
+            atomic_write_text(version_path, version_file_text(self.name, self.profile.version_info))
+            version_file = VERSION_FILE
+            self.log(f"version info: {self.profile.version_info.file_version or '1.0.0'}")
+        elif version_path.exists():
+            version_path.unlink()
+        excludes = lock.all_excludes()
+        if self.opts.safe_mode:
+            excludes = sorted(set(lock.manual_exclude))
+            self.log("safe mode: building without the default excludes (only the manual ones)")
+        self.excludes = excludes
+        self.datas = [f"{src} -> {dst}" for src, dst in datas]
 
         package = self.folder.project.package
         # Every form's logic and UI module: forms opened with open_form() are imported inside methods.
@@ -364,9 +416,11 @@ class _Export:
                 icon=icon,
                 datas=spec_datas,
                 hiddenimports=hidden,
-                excludes=lock.all_excludes(),
+                excludes=excludes,
                 entry=ENTRY_SCRIPT,
                 title=self.folder.project.name,
+                version_file=version_file,
+                splash=splash,
             )
         )
         spec_path = self.build / f"{self.name}.spec"
@@ -418,6 +472,35 @@ class _Export:
             raise _Stop([Problem(ERROR, "export-build", f"PyInstaller finished but {exe} is missing")])
         return exe
 
+    def size_report(self) -> None:
+        """Group the bundle by package, record the build in the history and explain the change."""
+        work = self.build / "work" / self.name
+        groups = size_report(work, self.folder.project.package)
+        self.result.groups = groups
+        history = load_history(self.build)
+        prev = history[-1] if history else None
+        record = BuildRecord.now(
+            target=self.target,
+            mode=self.mode,
+            size=self.result.size or 0,
+            console=self.console,
+            safe_mode=self.opts.safe_mode,
+            splash=bool(self.profile.splash),
+            version=self.profile.version_info.file_version if self.target == "windows" else "",
+            excludes=list(getattr(self, "excludes", [])),
+            datas=list(getattr(self, "datas", [])),
+            groups=groups,
+        )
+        try:
+            append_history(self.build, record)
+        except OSError as exc:
+            self.log(f"could not write {HISTORY_FILE}: {exc}")
+        self.result.explanation = explain(prev, record)
+        for name, size in list(groups.items())[:10]:
+            self.log(f"  {fmt_size(size):>9}  {name}")
+        for line in self.result.explanation:
+            self.log(line)
+
     def smoke(self, exe: Path) -> bool:
         fd, log_path = tempfile.mkstemp(prefix="tks-smoke-", suffix=".txt")
         os.close(fd)
@@ -459,7 +542,7 @@ class _Export:
         if kit.exists():
             shutil.rmtree(kit)
         kit.mkdir(parents=True)
-        for item in ("src", "data", ENTRY_SCRIPT, f"{self.name}.spec", "requirements.lock.txt"):
+        for item in ("src", "data", ENTRY_SCRIPT, f"{self.name}.spec", "requirements.lock.txt", VERSION_FILE):
             source = self.build / item
             if source.is_dir():
                 shutil.copytree(source, kit / item)
@@ -531,6 +614,8 @@ class _Export:
         output = exe if self.mode == "onefile" else exe.parent
         self.result.size = _dir_size(output)
         self.log(f"built {exe.relative_to(self.folder.root).as_posix()} ({self.result.size / 1e6:.1f} MB)")
+        self.step("Size report")
+        self.size_report()
         if self.opts.smoke:
             self.step("Smoke test")
             self.result.smoke = self.smoke(exe)

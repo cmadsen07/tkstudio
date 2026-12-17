@@ -9,6 +9,7 @@ message instead of an ``AttributeError`` at build time.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import tkinter as tk
 from collections.abc import Callable
@@ -17,6 +18,20 @@ from typing import Any, ClassVar
 from .sheet import STOP
 
 ENV_SMOKE = "TKSTUDIO_SMOKE"
+
+
+def close_splash() -> None:
+    """Close the splash screen of a PyInstaller build. Does nothing in dev or without a splash.
+
+    ``pyi_splash`` exists only inside a build that has a splash screen, so it is
+    looked up by name rather than imported at the top of the module.
+    """
+    try:
+        splash = importlib.import_module("pyi_splash")
+    except ImportError:
+        return
+    with contextlib.suppress(Exception):  # already closed, or the splash failed to start
+        splash.close()
 
 
 class FormBase:
@@ -151,7 +166,9 @@ class FormBase:
         self.master.destroy()
 
     def _tks_smoke(self) -> None:
-        """With ``TKSTUDIO_SMOKE`` set, quit 2 s after start (export smoke test)."""
+        """Close a PyInstaller splash screen once the form is up; with ``TKSTUDIO_SMOKE`` set,
+        quit 2 s after start (export smoke test)."""
+        self.master.after_idle(close_splash)
         if os.environ.get(ENV_SMOKE):
             self.master.after(2000, self.master.quit)
 
