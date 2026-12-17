@@ -73,7 +73,7 @@ jobs:
           python -m pip install -e packages/tkstudio_runtime -e "packages/tkstudio[dev]" matplotlib
       - name: Export and smoke test (Linux, under Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python -m pytest packages/tkstudio/tests/test_export.py packages/tkstudio/tests/test_plot_custom.py packages/tkstudio/tests/test_export_m10.py -k real -v
+        run: xvfb-run -a python -m pytest packages/tkstudio/tests/test_export.py packages/tkstudio/tests/test_plot_custom.py packages/tkstudio/tests/test_export_m10.py packages/tkstudio/tests/test_example_app.py -k real -v
       - name: Export and smoke test (Windows)
         if: runner.os == 'Windows'
-        run: python -m pytest packages/tkstudio/tests/test_export.py packages/tkstudio/tests/test_plot_custom.py packages/tkstudio/tests/test_export_m10.py -k real -v
+        run: python -m pytest packages/tkstudio/tests/test_export.py packages/tkstudio/tests/test_plot_custom.py packages/tkstudio/tests/test_export_m10.py packages/tkstudio/tests/test_example_app.py -k real -v
